@@ -201,6 +201,7 @@ impl Dyno {
                 rate: 48000.0,
                 block: 512,
                 realtime: false,
+                stage: &stage,
             };
             let measured = measure::one(
                 &helper,
@@ -210,7 +211,6 @@ impl Dyno {
                 &request,
                 &limits,
                 &setup,
-                &stage,
             )?;
             Ok(measured)
         })

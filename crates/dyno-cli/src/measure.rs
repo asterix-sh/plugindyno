@@ -14,10 +14,12 @@ use serde_json::{Value, json};
 use crate::{FAILED, Found, Problem, UNMEASURED};
 
 /// How a plugin is loaded and prepared for measuring.
-pub struct Setup {
+pub struct Setup<'a> {
     pub rate: f64,
     pub block: usize,
     pub realtime: bool,
+    /// Told each stage of a measurement as it starts.
+    pub stage: &'a dyn Fn(&str),
 }
 
 /// Loads `plugin`, or several written `a + b + c` in a row, each in its own helper. A parameter is set, from its
@@ -73,7 +75,7 @@ pub fn request(kind: &str, settings: Value) -> Result<Request, Problem> {
     serde_json::from_value(Value::Object(object)).map_err(|e| Problem::usage(format!("{kind}: {e}")))
 }
 
-/// Measures one plugin, and the reference beside it when there is one, saying each stage to `stage` as it starts.
+/// Measures one plugin, and the reference beside it when there is one, telling `setup.stage` each stage as it starts.
 pub fn one(
     helper: &Path,
     plugin: &str,
@@ -82,8 +84,8 @@ pub fn one(
     request: &Request,
     limits: &Limits,
     setup: &Setup,
-    stage: &dyn Fn(&str),
 ) -> Result<Measured, Problem> {
+    let stage = setup.stage;
     stage(&format!("loading {}", chain_name(plugin)));
     let mut loaded = open(helper, plugin, sets, setup)?;
     if let Request::Null(null) = request
@@ -204,6 +206,7 @@ pub fn run(helper: &Path, spec_path: &Path, only: &[String], out: Option<PathBuf
         rate: spec.rate,
         block: spec.block,
         realtime: false,
+        stage: &|_| {},
     };
 
     let mut results = Vec::new();
@@ -227,7 +230,6 @@ pub fn run(helper: &Path, spec_path: &Path, only: &[String], out: Option<PathBuf
             &request,
             &m.limits,
             &setup,
-            &|_| {},
         )?;
         results.push((m.name.clone(), measured));
     }

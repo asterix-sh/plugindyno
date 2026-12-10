@@ -414,7 +414,12 @@ fn measure_command(
         None => Value::Null,
     };
     let request = measure::request(kind, settings)?;
-    let setup = measure::Setup { rate, block, realtime };
+    let setup = measure::Setup {
+        rate,
+        block,
+        realtime,
+        stage: &|_| {},
+    };
     let measured = measure::one(
         helper,
         plugin,
@@ -423,7 +428,6 @@ fn measure_command(
         &request,
         &Default::default(),
         &setup,
-        &|_| {},
     )?;
     measure::finish(
         dyno_report::Report::new(plugin, reference, vec![(request.title().to_owned(), measured)]),
