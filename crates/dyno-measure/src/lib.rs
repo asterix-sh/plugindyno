@@ -3,6 +3,7 @@
 //! and MCP all go through here, so a measurement is the same wherever it is run.
 
 mod aliasing;
+mod compact;
 mod curve;
 mod decay;
 mod findings;
@@ -16,6 +17,7 @@ mod step;
 mod timing;
 
 pub use aliasing::Aliasing;
+pub use compact::{Compact, CompactFigure, CompactHeat, CompactMetric, CompactTrace, Slice, compact, curve};
 pub use curve::Curve;
 pub use decay::Decay;
 pub use findings::{Finding, findings};
