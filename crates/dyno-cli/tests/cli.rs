@@ -156,3 +156,23 @@ fn plugins_in_a_row_are_measured_as_one() {
     assert!((metric("latency.measured_samples") - 128.0).abs() < 0.25);
     assert_eq!(report["measurements"][0]["plugin"], "DynoDelay + DynoDelay");
 }
+
+#[test]
+fn an_interface_that_is_not_there_is_unmeasured() {
+    let (code, _) = dyno(&[
+        "measure",
+        "step",
+        "hw:No Such Interface",
+        "--out",
+        scratch("hw").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2);
+    let (code, _) = dyno(&[
+        "measure",
+        "step",
+        "hw:Anything:out=1",
+        "--out",
+        scratch("hw2").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3, "one channel where two are needed is a usage error");
+}

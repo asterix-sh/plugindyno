@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 dyno-analysis = { path = "../dyno-analysis" }
+dyno-hardware = { path = "../dyno-hardware" }
 dyno-host.workspace = true
 dyno-measure = { path = "../dyno-measure" }
 dyno-plot = { path = "../dyno-plot" }

@@ -30,19 +30,33 @@ pub fn open(
     plugin: &str,
     sets: &BTreeMap<String, String>,
     setup: &Setup,
-) -> Result<Series<Box<Plugin>>, Problem> {
-    let mut chain = Series(Vec::new());
-    for one in plugin.split(" + ") {
-        chain
-            .0
-            .push(Box::new(Plugin::load(helper, one.trim(), setup.rate, setup.block)?));
+) -> Result<Series<Box<dyn Processor + Send>>, Problem> {
+    let mut plugins: Vec<Option<Plugin>> = Vec::new();
+    let mut chain: Vec<Box<dyn Processor + Send>> = Vec::new();
+    for one in plugin.split(" + ").map(str::trim) {
+        match one.strip_prefix("hw:") {
+            Some(interface) => {
+                chain.push(Box::new(hardware(interface)?));
+                plugins.push(None);
+            }
+            None => plugins.push(Some(Plugin::load(helper, one, setup.rate, setup.block)?)),
+        }
     }
     for (name, text) in sets {
-        if !chain.0.iter_mut().any(|p| p.set_text(name, text).is_ok()) {
+        if !plugins.iter_mut().flatten().any(|p| p.set_text(name, text).is_ok()) {
             return Err(Problem::usage(format!(
                 "no plugin in {plugin} has a parameter {name} that takes {text}"
             )));
         }
+    }
+    // Back into the order they were written, plugins and interfaces alike.
+    let mut interfaces = chain.into_iter();
+    let mut chain = Series(Vec::new());
+    for slot in plugins {
+        chain.0.push(match slot {
+            Some(p) => Box::new(p) as Box<dyn Processor + Send>,
+            None => interfaces.next().expect("one interface for each gap"),
+        });
     }
     Processor::prepare(&mut chain, setup.rate, setup.block, 2, setup.realtime)?;
     if chain.warm_up()?.is_none() {
@@ -53,6 +67,35 @@ pub fn open(
         });
     }
     Ok(chain)
+}
+
+/// An audio interface as `Name`, or `Name:out=3,4:in=3,4` to choose its channels, counted from 1.
+fn hardware(spec: &str) -> Result<dyno_hardware::Hardware<dyno_hardware::Interface>, Problem> {
+    let mut parts = spec.split(':');
+    let name = parts.next().unwrap_or_default();
+    let (mut outputs, mut inputs) = ([0, 1], [0, 1]);
+    for part in parts {
+        let (which, list) = part
+            .split_once('=')
+            .ok_or_else(|| Problem::usage(format!("{part}: write out=1,2 or in=1,2")))?;
+        let pair: Vec<usize> = list.split(',').filter_map(|c| c.trim().parse::<usize>().ok()).collect();
+        let [a, b] = pair[..] else {
+            return Err(Problem::usage(format!("{part}: two channels, as 1,2")));
+        };
+        let chosen = [a.saturating_sub(1), b.saturating_sub(1)];
+        match which {
+            "out" => outputs = chosen,
+            "in" => inputs = chosen,
+            _ => return Err(Problem::usage(format!("{part}: write out=1,2 or in=1,2"))),
+        }
+    }
+    let unmeasured = |message: String| Problem {
+        code: UNMEASURED,
+        kind: "hardware",
+        message,
+    };
+    let interface = dyno_hardware::Interface::open(name, outputs, inputs).map_err(unmeasured)?;
+    dyno_hardware::Hardware::new(interface).map_err(unmeasured)
 }
 
 /// What to call plugins in a row: each by its own name.
