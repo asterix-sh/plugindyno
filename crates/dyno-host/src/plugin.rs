@@ -93,6 +93,8 @@ pub struct Plugin {
     info: Info,
     rate: f64,
     block: usize,
+    channels: usize,
+    realtime: bool,
     timeout: Duration,
 }
 
@@ -112,12 +114,32 @@ impl Plugin {
             info,
             rate,
             block,
+            channels: 2,
+            realtime: false,
             timeout: COMMAND_TIMEOUT,
         })
     }
 
     pub fn info(&self) -> &Info {
         &self.info
+    }
+
+    /// The rate it was last prepared at, or loaded at before that; the block size likewise. A measurement that
+    /// prepares it differently reads these to put it back.
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    pub fn block(&self) -> usize {
+        self.block
+    }
+
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    pub fn realtime(&self) -> bool {
+        self.realtime
     }
 
     pub fn helper(&self) -> &Helper {
@@ -164,14 +186,30 @@ impl Plugin {
         self.info = parse(&answer)?;
         self.rate = rate;
         self.block = block;
+        self.channels = channels;
+        self.realtime = realtime;
         Ok(&self.info)
     }
 
     /// Puts `input` through the plugin in blocks of the prepared size, or of `block` if smaller.
     pub fn render(&mut self, input: &Audio, block: Option<usize>) -> Result<Audio> {
+        self.render_with(input, block, false).map(|(audio, _)| audio)
+    }
+
+    /// Renders as [`Plugin::render`] does, and gives how long the plugin took over each block, in microseconds.
+    pub fn render_timed(&mut self, input: &Audio, block: Option<usize>) -> Result<(Audio, Vec<f64>)> {
+        let (audio, answer) = self.render_with(input, block, true)?;
+        let timings = parse(&answer["timings"])?;
+        Ok((audio, timings))
+    }
+
+    fn render_with(&mut self, input: &Audio, block: Option<usize>, timings: bool) -> Result<(Audio, Value)> {
         let mut request = json!({ "cmd": "render" });
         if let Some(block) = block {
             request["block"] = json!(block);
+        }
+        if timings {
+            request["timings"] = json!(true);
         }
 
         // Offline rendering is usually far faster than real time; five times real time is a hang.
@@ -182,7 +220,8 @@ impl Plugin {
         if let Some(latency) = answer["latency"].as_i64() {
             self.info.latency = latency;
         }
-        audio.ok_or_else(|| Error::Protocol("render answered without audio".into()))
+        let audio = audio.ok_or_else(|| Error::Protocol("render answered without audio".into()))?;
+        Ok((audio, answer))
     }
 
     pub fn reset(&mut self) -> Result<()> {
