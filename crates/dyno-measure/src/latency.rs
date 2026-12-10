@@ -105,10 +105,20 @@ pub fn measure(
         ));
     };
     let setting = format!("at {} Hz in blocks of {}", at.rate, at.block);
+    // Samples mean nothing without their rate (150 at 44.1 kHz is 163 at 48), so the names carry it and the delay
+    // is also given in milliseconds, the same at every rate.
+    let khz = format!("{} kHz", at.rate / 1000.0);
+    metrics.push(Metric::new(
+        "latency.measured_ms",
+        "Measured latency",
+        at.measured.unwrap_or_default() / at.rate * 1000.0,
+        "ms",
+        &format!("the delay found by cross-correlation, {setting}"),
+    ));
     metrics.push(
         Metric::new(
             "latency.measured_samples",
-            "Measured latency",
+            &format!("Measured latency at {khz}"),
             at.measured.unwrap_or_default(),
             "samples",
             &format!("the delay found by cross-correlation, {setting}"),
@@ -118,7 +128,7 @@ pub fn measure(
     metrics.push(
         Metric::new(
             "latency.reported_samples",
-            "Reported latency",
+            &format!("Reported latency at {khz}"),
             at.reported as f64,
             "samples",
             &format!("the latency the plugin reports, {setting}"),
