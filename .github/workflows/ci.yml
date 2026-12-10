@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Nothing key-shaped in the repository
+        run: |
+          if git grep -nE 'BEGIN ([A-Z]+ )?PRIVATE KEY|sk_(live|test)_[0-9A-Za-z]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[0-9A-Za-z]{36}' -- . ':!host/libs'; then
+            echo "Something that looks like a key or token is committed."
+            exit 1
+          fi
+
+      - name: Tools
+        run: |
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            build/host
+          key: mac-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'host/**/CMakeLists.txt', '.gitmodules') }}
+          restore-keys: mac-
+
+      - name: Build the helper and the test plugins
+        run: |
+          cmake -S host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          ninja -C build/host
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
