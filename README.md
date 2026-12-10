@@ -18,12 +18,30 @@ Made by [Asterix Audio](https://asterix.sh). Early work: macOS first, Windows la
 - `host/`: `dyno-host`, a small C++ program built on [JUCE](https://juce.com) that loads one plugin and renders
   audio through it. The Rust side runs one of these per plugin and talks to it over a pipe, so a plugin that
   crashes or hangs takes nothing else with it.
-- `fixtures/`: tiny test plugins whose answers are known, used to test the host and the measurements.
+- `host/fixtures/`: tiny test plugins whose answers are known (a gain, a delay, a delay that does not report its
+  latency, one that crashes, one that hangs), used to test the host and the measurements.
+
+## Building
+
+On a Mac with Xcode (GPUI needs the full Xcode and its Metal compiler), CMake, Ninja and Rust:
+
+```bash
+git submodule update --init --depth 1
+cmake -S host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+ninja -C build/host
+cargo test --workspace
+```
+
+Then `cargo run -p dyno-cli -- plugins` lists what is installed, `cargo run -p dyno-cli -- describe vst3:<name>`
+describes one, and `cargo run -p dyno-cli -- probe au:<name>` puts a tone through it. Add `--json` for output a
+program can read.
 
 ## Licence
 
 The Rust crates are licensed under either of [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
 
-`host/` and `fixtures/` link JUCE under its open-source licence and are licensed under the
-[GNU AGPL v3](host/LICENSE.md). They are separate programs: the Rust crates only start them and talk to them over
+`host/` (with its fixtures) links JUCE under its open-source licence and is licensed under the
+[GNU AGPL v3](host/LICENSE.md). It builds separate programs: the Rust crates only start them and talk to them over
 a pipe.
+
+Figtree, in `assets/fonts/figtree`, is under the [SIL Open Font License](assets/fonts/figtree/OFL.txt).

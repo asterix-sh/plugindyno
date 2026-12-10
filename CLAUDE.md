@@ -1,0 +1,46 @@
+# Plugin Dyno
+
+Asterix Audio's public tool for measuring what a plugin does to sound. The plan, its phases and checklist are in
+`~/Development/asterix-sh/.notes/measuring-app-plan.md`: read it first, and tick its steps there as they land.
+Local notes and pictures go in `.notes/` here (ignored by git).
+
+**This repository is public.** Never commit keys, tokens, signing or notarisation details, anything from our private
+plugins (code, presets, measurement specs and their limits, renders, reports), the vocal clips, third-party plugin
+binaries, reports or pictures of commercial plugins, or Plugin Doctor's name, layout or art. Pictures in the read me
+show the fixtures, not real products.
+
+## How it fits together
+
+- `host/`: `dyno-host`, C++ on JUCE 9 (`host/libs/JUCE`, the same commit as our plugins), AGPL-3.0. One process
+  per plugin; one JSON line per request and answer on its stdin and stdout, audio as planar little-endian floats after
+  a line that says `"audio": {"channels", "frames"}` (`host/src/Main.cpp` says it exactly). It hides its own
+  symbols, or a plugin's weak JUCE symbols would bind to the helper's and crash (Cryo did). Plugins print to stdout,
+  so the helper keeps the real stdout to itself and points descriptor 1 at stderr.
+- `host/fixtures/`: test plugins with known answers. They are VST3 only and loaded by path, never installed.
+- `crates/dyno-host`: starts helpers and talks to them, with a timeout on every command; a crash or hang becomes
+  `Error::Crashed` or `Error::TimedOut`. `Plugin::warm_up` waits out plugins that are silent after preparing.
+- `crates/dyno-cli`: `dyno`. With `--json`, one JSON document on stdout. Exit codes: 0 done, 1 a limit failed, 2
+  something could not be measured, 3 a usage error.
+- `crates/dyno-plot`: scales, ticks and thinning, with no GPUI in it, so files and the window draw the same model.
+- `crates/dyno-app`: the window, GPUI pinned exactly (`=0.3.0`; it breaks its API on every release). `gpui_platform`
+  needs its `font-kit` feature or the Mac draws no text.
+
+Rust is pinned to the toolchain GPUI tracks (`rust-toolchain.toml`).
+
+## Building and checking
+
+```bash
+cmake -S host -B build/host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo && ninja -C build/host
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt
+```
+
+`crates/dyno-host/tests/fixtures.rs` needs the helper and the fixtures built. A change to `host/` is checked by those
+tests; a change that loads real plugins differently is also tried with `dyno probe` on Cryo (VST3 and AU), a UADx
+plugin and Auto-Tune Access, which between them found every hosting problem so far.
+
+## Rules
+
+The user's global and the Asterix root `CLAUDE.md` rules apply: Conventional Commits, no AI attribution, no em
+dashes, a pull request for each change, comments only for why.
