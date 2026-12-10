@@ -238,3 +238,33 @@ fn a_plugin_that_changes_nothing_says_so_beside_a_reference() {
     assert!(first.starts_with("Its output is its input, bit for bit"), "{first}");
     let _ = std::fs::remove_dir_all(&out);
 }
+
+#[test]
+fn a_value_a_parameter_does_not_take_is_named_with_the_ones_it_does() {
+    let out = scratch("misspelt");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dyno"));
+    command.args([
+        "measure",
+        "step",
+        &fixture("DynoGain"),
+        "--set",
+        "Mode=Fsat",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    let done = command.output().unwrap();
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert_eq!(done.status.code(), Some(3), "{said}");
+    assert!(said.contains("it takes Plain, Fast"), "{said}");
+
+    let (code, _) = dyno(&[
+        "measure",
+        "step",
+        &fixture("DynoGain"),
+        "--set",
+        "Nothing=1",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3, "a parameter no plugin has");
+}

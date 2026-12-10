@@ -159,8 +159,8 @@ impl Plugin {
         Ok((parse(&answer)?, parameters))
     }
 
-    /// Sets a parameter, named by its name, the format's id or its index, from the plugin's own text for a value
-    /// ("4:1", "250 µs", "-6 dB").
+    /// Sets a parameter, named by the format's id or its name, from the plugin's own text for a value ("4:1",
+    /// "250 µs", "-6 dB"). A value it cannot take is refused, with the values it can when it has a list of them.
     pub fn set_text(&mut self, parameter: &str, text: &str) -> Result<SetResult> {
         self.set(json!({ "cmd": "set", "param": parameter, "text": text }))
     }

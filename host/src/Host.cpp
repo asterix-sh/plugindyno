@@ -298,11 +298,22 @@ juce::String Host::resolve (const juce::String& plugin, juce::AudioPluginFormat*
     fail ("cannot tell the format of \"" + plugin + "\": write vst3:<name or path> or au:<name>");
 }
 
+// A rate and block size a plugin can be prepared at: a block of 0 would never get through a render.
+static void checkRateAndBlock (double rate, int block)
+{
+    if (! (rate > 0.0))
+        fail ("the sample rate must be above 0, not " + juce::String (rate));
+
+    if (block < 1)
+        fail ("the block size must be at least 1 sample, not " + juce::String (block));
+}
+
 juce::var Host::load (const juce::var& request)
 {
     const auto wanted = request["plugin"].toString();
     const auto rate = request.hasProperty ("rate") ? (double) request["rate"] : 48000.0;
     const auto block = request.hasProperty ("block") ? (int) request["block"] : 512;
+    checkRateAndBlock (rate, block);
 
     juce::AudioPluginFormat* format = nullptr;
     const auto id = resolve (wanted, format);
@@ -426,9 +437,20 @@ juce::var Host::describe()
     return r;
 }
 
+// A number is an index, as describe lists them; text is the format's id, then the name. A VST3's or an Audio Unit's
+// ids are numbers too, and one may be another parameter's index.
 juce::AudioProcessorParameter& Host::findParameter (const juce::var& key) const
 {
     const auto& params = plugin().getParameters();
+
+    if (key.isInt() || key.isInt64())
+    {
+        if (auto* param = params[(int) key])
+            return *param;
+
+        fail ("no parameter at index " + key.toString());
+    }
+
     const auto wanted = key.toString();
 
     for (auto* param : params)
@@ -440,11 +462,20 @@ juce::AudioProcessorParameter& Host::findParameter (const juce::var& key) const
         if (param->getName (128).equalsIgnoreCase (wanted))
             return *param;
 
-    if (key.isInt() || key.isInt64())
-        if (auto* param = params[(int) key])
-            return *param;
-
     fail ("no parameter called " + wanted);
+}
+
+// The texts of a parameter's steps, when it has a few. JUCE lists them for an Audio Unit but not for a VST3.
+static juce::StringArray stepTexts (juce::AudioProcessorParameter& param)
+{
+    auto texts = param.getAllValueStrings();
+    const auto steps = param.getNumSteps();
+
+    if (texts.isEmpty() && param.isDiscrete() && steps > 1 && steps <= 64)
+        for (int i = 0; i < steps; ++i)
+            texts.add (param.getText ((float) i / (float) (steps - 1), 128));
+
+    return texts;
 }
 
 // A parameter's value, 0 to 1, for its own text. Apple's Audio Units without value strings answer getValueForText with
@@ -458,9 +489,32 @@ static float valueForText (juce::AudioProcessorParameter& param, const juce::Str
     const auto readsBack = [&] (float v)
     {
         const auto shown = param.getText (v, 128);
-        return shown.equalsIgnoreCase (text) || ! text.containsAnyOf ("0123456789")
-               || std::abs (shown.getDoubleValue() - wanted) <= 1.0e-3 * juce::jmax (1.0, std::abs (wanted));
+        return shown.equalsIgnoreCase (text)
+               || (text.containsAnyOf ("0123456789")
+                   && std::abs (shown.getDoubleValue() - wanted) <= 1.0e-3 * juce::jmax (1.0, std::abs (wanted)));
     };
+
+    // Words are taken only as the parameter itself writes them: a plugin maps a word it does not know to a value of
+    // its own (most often the first choice), so a misspelt one would be measured as something else.
+    if (! text.containsAnyOf ("0123456789"))
+    {
+        if (value >= 0.0f && value <= 1.0f && readsBack (value))
+            return value;
+
+        // Its own words in another case ("fast" for "Fast"), found along its steps.
+        const auto known = stepTexts (param);
+
+        for (int i = 0; i < known.size(); ++i)
+        {
+            const auto step = known.size() > 1 ? (float) i / (float) (known.size() - 1) : 0.0f;
+
+            if (known[i].equalsIgnoreCase (text) && readsBack (step))
+                return step;
+        }
+
+        fail (param.getName (128) + " does not take \"" + text + "\""
+              + (known.isEmpty() ? juce::String() : ": it takes " + known.joinIntoString (", ")));
+    }
 
     // An Audio Unit's plain number can fall inside 0 to 1 too ("1" for a term that goes up to 20): kept only when
     // its own text reads back as asked.
@@ -529,6 +583,7 @@ juce::var Host::prepare (const juce::var& request)
     const auto block = request.hasProperty ("block") ? (int) request["block"] : 512;
     const auto channels = request.hasProperty ("channels") ? (int) request["channels"] : 2;
     const auto realtime = (bool) request["realtime"];
+    checkRateAndBlock (rate, block);
 
     if (prepared)
         p.releaseResources();

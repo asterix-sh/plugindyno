@@ -8,6 +8,9 @@
 //   5 comp   a plain compressor: peak detector, threshold -24 dB, ratio 4:1, attack 1 ms, release 80 ms
 //   6 faulty the same with the two faults a level step shows and a faceplate hides: its gain reduction rings
 //            (overshooting the attack), and its release first digs deeper before letting go
+//
+// Each has a Gain in dB and a Mode, Plain or Fast, that changes nothing: a choice for setting parameters by text, and
+// an id for setting them by index (see the Mode parameter).
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -92,6 +95,11 @@ public:
         addParameter (gain = new juce::AudioParameterFloat (juce::ParameterID { "gain", 1 }, "Gain",
                                                             juce::NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
                                                             juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+        // A VST3 parameter's id is a hash of its JUCE id, and this one hashes to 0: the Gain's index, so a host that
+        // took an index for an id would move the Mode.
+        addParameter (new juce::AudioParameterChoice (juce::ParameterID { "zsjpxah", 1 }, "Mode",
+                                                      juce::StringArray { "Plain", "Fast" }, 0));
     }
 
     const juce::String getName() const override { return JucePlugin_Name; }
