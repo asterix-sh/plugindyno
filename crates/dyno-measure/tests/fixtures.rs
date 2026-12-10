@@ -79,3 +79,26 @@ fn a_comparison_lays_the_reference_over() {
     assert!(dip.reference.unwrap() < 0.1, "the reference does not dip");
     assert_eq!(both.verdict, Verdict::Fail);
 }
+
+#[test]
+fn a_plugin_that_changes_nothing_says_so_first_even_beside_a_reference() {
+    let alone = step("DynoGain");
+    assert!(
+        alone.findings[0]
+            .text
+            .starts_with("Its output is its input, bit for bit"),
+        "{:?}",
+        alone.findings
+    );
+    let both = compare(step("DynoGain"), &step("DynoComp"));
+    assert_eq!(both.findings[0], alone.findings[0], "{:?}", both.findings);
+    assert!(
+        both.findings
+            .iter()
+            .filter(|f| f.text.starts_with("Its output is its input"))
+            .count()
+            == 1,
+        "{:?}",
+        both.findings
+    );
+}

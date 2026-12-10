@@ -218,3 +218,23 @@ fn compact_is_small_and_curve_looks_closer() {
     assert_eq!(code, 3, "a figure that is not there is a usage error");
     let _ = std::fs::remove_dir_all(&out);
 }
+
+#[test]
+fn a_plugin_that_changes_nothing_says_so_beside_a_reference() {
+    let out = scratch("unchanged-ref");
+    let (code, json) = dyno(&[
+        "--json",
+        "measure",
+        "response",
+        &fixture("DynoGain"),
+        "--ref",
+        &fixture("DynoFilter"),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{json}");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let first = report["measurements"][0]["findings"][0]["text"].as_str().unwrap();
+    assert!(first.starts_with("Its output is its input, bit for bit"), "{first}");
+    let _ = std::fs::remove_dir_all(&out);
+}
