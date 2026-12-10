@@ -1,0 +1,11 @@
+Plugin Dyno
+Copyright 2026 Asterix Audio
+
+The window's colours (crates/dyno-app/themes/plugin-dyno.json) are OxiMux's dark and light palettes:
+
+    OxiMux
+    Copyright 2025-2026 nhtera
+    Licensed under the Apache License, Version 2.0
+    https://github.com/nhtera/OxiMux
+
+The window is built on GPUI Kit (gpui-component, Apache-2.0, Longbridge) and draws Lucide icons (ISC).

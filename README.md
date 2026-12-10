@@ -13,8 +13,9 @@ Made by [Asterix Audio](https://asterix.sh). Early work: macOS first, Windows la
 
 ## How it is built
 
-- `crates/`: the Rust workspace: signals, analysis, reports, the command line, the MCP server and the window
-  (drawn with [GPUI](https://github.com/zed-industries/gpui)).
+- `crates/`: the Rust workspace: signals, analysis, measurements, the command line and the window, a workbench
+  built with [GPUI Kit](https://github.com/longbridge/gpui-kit) in colours from
+  [OxiMux](https://github.com/nhtera/OxiMux) (see [NOTICE](NOTICE)).
 - `host/`: `dyno-host`, a small C++ program built on [JUCE](https://juce.com) that loads one plugin and renders
   audio through it. The Rust side runs one of these per plugin and talks to it over a pipe, so a plugin that
   crashes or hangs takes nothing else with it.
@@ -32,7 +33,36 @@ ninja -C build/host
 cargo test --workspace
 ```
 
-Then `cargo run -p dyno-cli -- plugins` lists what is installed, `cargo run -p dyno-cli -- describe vst3:<name>`
+## What it measures
+
+| Kind | What it shows |
+| --- | --- |
+| `step` | A level step through a dynamics plugin: the gain envelope's attack and release, overshoot, the release's dip, settling |
+| `curve` | The static curve: output against input level, threshold, ratio, knee |
+| `timing` | Attack and release across step sizes: how program dependent a compressor is |
+| `response` | Magnitude, phase, group delay and impulse response, at one level or several |
+| `harmonics` | A tone's spectrum with each harmonic named, THD and THD+N, THD across frequency and level, the harmonics' own responses |
+| `aliasing` | Harmonics folded back past Nyquist, over level and frequency, and a sweep's spectrogram |
+| `scope` | Waves in and out, and the transfer curve |
+| `decay` | Energy decay overall and by octave band, decay times, a waterfall |
+| `latency` | The delay measured against the latency reported, across block sizes and rates |
+| `null` | What is left after taking away the dry signal, or a second run |
+| `speed` | Time per block against the block's length |
+
+`dyno measure step <plugin> --ref <plugin>` measures one thing and writes a report folder (`report.json`,
+`summary.md`, every figure as SVG and PNG); `dyno run <spec.toml>` runs everything a spec names, with its limits.
+Exit codes: 0 passed, 1 a limit failed, 2 could not be measured, 3 a usage error.
+
+`dyno mcp` serves the same over the Model Context Protocol on stdio: `list_plugins`, `describe_plugin`, `measure`,
+`run_spec` and `read_report`, each answering with a line naming what failed, the JSON, and the figures as pictures.
+For Claude Code:
+
+```bash
+claude mcp add plugin-dyno -- /path/to/plugindyno/target/release/dyno mcp
+```
+
+`cargo run -p dyno-app` opens the window, measuring the two test compressors to start with. `cargo run -p dyno-cli
+-- plugins` lists what is installed, `cargo run -p dyno-cli -- describe vst3:<name>`
 describes one, and `cargo run -p dyno-cli -- probe au:<name>` puts a tone through it. Add `--json` for output a
 program can read.
 
@@ -43,5 +73,3 @@ The Rust crates are licensed under either of [Apache-2.0](LICENSE-APACHE) or [MI
 `host/` (with its fixtures) links JUCE under its open-source licence and is licensed under the
 [GNU AGPL v3](host/LICENSE.md). It builds separate programs: the Rust crates only start them and talk to them over
 a pipe.
-
-Figtree, in `assets/fonts/figtree`, is under the [SIL Open Font License](assets/fonts/figtree/OFL.txt).

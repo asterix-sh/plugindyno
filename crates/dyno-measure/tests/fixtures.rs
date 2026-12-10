@@ -3,8 +3,9 @@
 
 use std::path::PathBuf;
 
-use dyno_analysis::{Limits, StepAnalysis, Verdict};
+use dyno_analysis::{Limits, Verdict};
 use dyno_host::{Plugin, find_helper};
+use dyno_measure::{Measured, Request, compare, measure};
 use dyno_signal::Step;
 
 const RATE: f64 = 48000.0;
@@ -28,22 +29,24 @@ fn load(name: &str) -> Plugin {
     plugin
 }
 
-fn verdict(a: &StepAnalysis, id: &str) -> (f64, Verdict) {
-    let m = a
-        .metrics
-        .iter()
-        .find(|m| m.id == id)
-        .unwrap_or_else(|| panic!("no {id} in {:#?}", a.metrics));
+fn verdict(a: &Measured, id: &str) -> (f64, Verdict) {
+    let m = a.metric(id).unwrap_or_else(|| panic!("no {id} in {:#?}", a.metrics));
     (m.value, m.verdict)
+}
+
+fn step(name: &str) -> Measured {
+    let mut plugin = load(name);
+    measure(&mut plugin, name, &Request::Step(Step::default()), RATE, &Limits::new()).unwrap()
 }
 
 #[test]
 fn the_plain_compressor_passes_its_level_step() {
-    let mut comp = load("DynoComp");
-    let a = dyno_measure::step(&mut comp, &Step::default(), RATE, &Limits::new()).unwrap();
+    let a = step("DynoComp");
 
     // -6 dBFS is 18 dB over its -24 dB threshold; at 4:1 that is 13.5 dB of reduction.
-    assert!((a.hold_db + 13.5).abs() < 0.3, "{}", a.hold_db);
+    let (change, _) = verdict(&a, "attack.change_db");
+    assert!((change + 13.5).abs() < 0.3, "{change}");
+    assert_eq!(a.verdict, Verdict::Pass);
     let (attack, _) = verdict(&a, "attack.time_ms");
     assert!((0.5..2.5).contains(&attack), "attack {attack} ms, set to 1 ms");
     let (release, _) = verdict(&a, "release.time_ms");
@@ -53,12 +56,26 @@ fn the_plain_compressor_passes_its_level_step() {
 
 #[test]
 fn the_faulty_compressor_fails_on_both_faults() {
-    let mut comp = load("DynoCompFaulty");
-    let a = dyno_measure::step(&mut comp, &Step::default(), RATE, &Limits::new()).unwrap();
+    let a = step("DynoCompFaulty");
+    assert_eq!(a.verdict, Verdict::Fail);
+    assert_eq!(a.failures(), 2);
+    assert_eq!(a.figures[0].marks.len(), 2, "both faults are marked where they happen");
 
     let (overshoot, v) = verdict(&a, "attack.overshoot_db");
     assert_eq!(v, Verdict::Fail, "attack overshoot {overshoot} dB");
     let (dip, v) = verdict(&a, "release.undershoot_db");
     assert_eq!(v, Verdict::Fail, "release dip {dip} dB");
     assert!(dip > 3.0, "{dip}");
+}
+
+#[test]
+fn a_comparison_lays_the_reference_over() {
+    let both = compare(step("DynoCompFaulty"), &step("DynoComp"));
+    assert_eq!(both.reference.as_deref(), Some("DynoComp"));
+    let gain = &both.figures[0];
+    assert_eq!(gain.traces.len(), 2);
+    assert_eq!(gain.traces[1].role, dyno_plot::Role::Reference);
+    let dip = both.metric("release.undershoot_db").unwrap();
+    assert!(dip.reference.unwrap() < 0.1, "the reference does not dip");
+    assert_eq!(both.verdict, Verdict::Fail);
 }

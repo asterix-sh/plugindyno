@@ -12,7 +12,17 @@ name = "dyno"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 clap.workspace = true
+dyno-analysis = { path = "../dyno-analysis" }
 dyno-host.workspace = true
+dyno-measure = { path = "../dyno-measure" }
+dyno-plot = { path = "../dyno-plot" }
+dyno-report = { path = "../dyno-report" }
+dyno-signal = { path = "../dyno-signal" }
+rmcp = { version = "3.13", features = ["server", "macros", "transport-io"] }
+schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }

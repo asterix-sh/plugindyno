@@ -1,0 +1,75 @@
+//! `dyno mcp` spoken to as an agent would, on the test plugins in `host/fixtures`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+fn fixture(name: &str) -> String {
+    let artefacts =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../build/host/fixtures/{name}_artefacts"));
+    ["Release", "RelWithDebInfo", "Debug"]
+        .iter()
+        .map(|config| artefacts.join(config).join("VST3").join(format!("{name}.vst3")))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| panic!("{name}.vst3 is not built: run `ninja -C build/host`"))
+        .display()
+        .to_string()
+}
+
+#[test]
+fn an_agent_measures_a_plugin_and_sees_its_faults() {
+    let mut server = Command::new(env!("CARGO_BIN_EXE_dyno"))
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("dyno mcp starts");
+    let mut input = server.stdin.take().unwrap();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut ask = |message: Value| -> Option<Value> {
+        writeln!(input, "{message}").unwrap();
+        message.get("id")?;
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        Some(serde_json::from_str(&line).unwrap())
+    };
+
+    let init = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}))
+    .unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "plugin-dyno");
+    ask(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    let tools = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for tool in ["list_plugins", "describe_plugin", "measure", "run_spec", "read_report"] {
+        assert!(names.contains(&tool), "{tool} in {names:?}");
+    }
+
+    let measured = ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+        "name": "measure", "arguments": {"kind": "step", "plugin": fixture("DynoCompFaulty")}}}))
+    .unwrap();
+    let content = measured["result"]["content"].as_array().unwrap();
+    let first = content[0]["text"].as_str().unwrap();
+    assert!(
+        first.contains("attack.overshoot_db") && first.contains("release.undershoot_db"),
+        "{first}"
+    );
+    assert!(content.iter().any(|c| c["type"] == "image"), "a picture comes back");
+
+    let refused = ask(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+        "name": "measure", "arguments": {"kind": "step", "plugin": fixture("DynoCrash")}}}))
+    .unwrap();
+    assert_eq!(refused["result"]["isError"], true, "a crash is an error, never a pass");
+
+    drop(input);
+    server.wait().unwrap();
+}

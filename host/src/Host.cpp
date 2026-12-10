@@ -1,5 +1,6 @@
 #include "Host.h"
 
+#include <chrono>
 #include <stdexcept>
 
 namespace dyno
@@ -415,9 +416,11 @@ juce::var Host::prepare (const juce::var& request)
     p.setRateAndBufferSizeDetails (rate, block);
     p.prepareToPlay (rate, block);
 
-    // A VST3 that changes its latency in prepareToPlay tells the host through the message thread. Anything posted
-    // there before this empty call has run once it returns, so the latency read below is the new one.
-    onMessageThread ([] {});
+    // A VST3 that changes its latency in prepareToPlay says so through its own copy of JUCE's message queue, a
+    // different queue on the same run loop as ours, so the two are not ordered. One pass of the loop delivers the
+    // plugin's notice, which posts the host's update to our queue; a second pass runs that. Three, for margin.
+    for (int pass = 0; pass < 3; ++pass)
+        onMessageThread ([] {});
 
     prepared = true;
     blockSize = block;
@@ -452,6 +455,8 @@ juce::var Host::render (const juce::var& request, const Audio& in, Audio& out)
 
     juce::AudioBuffer<float> buffer (width, block);
     juce::MidiBuffer midi;
+    const auto timed = (bool) request["timings"];
+    juce::Array<juce::var> timings;
     const auto started = juce::Time::getMillisecondCounterHiRes();
 
     for (int start = 0; start < in.frames; start += block)
@@ -464,7 +469,12 @@ juce::var Host::render (const juce::var& request, const Audio& in, Audio& out)
         for (int ch = 0; ch < mainIn; ++ch)
             buffer.copyFrom (ch, 0, in.samples.data() + (size_t) (ch % in.channels) * (size_t) in.frames + (size_t) start, n);
 
+        const auto blockStarted = std::chrono::steady_clock::now();
         p.processBlock (buffer, midi);
+
+        if (timed)
+            timings.add (std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now() - blockStarted).count());
+
         playHead.samples += n;
 
         for (int ch = 0; ch < mainOut; ++ch)
@@ -476,6 +486,10 @@ juce::var Host::render (const juce::var& request, const Audio& in, Audio& out)
     o->setProperty ("latency", p.getLatencySamples());
     o->setProperty ("block", block);
     o->setProperty ("ms", juce::Time::getMillisecondCounterHiRes() - started);
+
+    if (timed)
+        o->setProperty ("timings", timings);
+
     return r;
 }
 

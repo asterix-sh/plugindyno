@@ -1,6 +1,10 @@
 //! `dyno`, Plugin Dyno's command line. With `--json`, every command prints one JSON document on stdout and
 //! nothing else there. Exit codes: 0 done, 1 a limit failed, 2 something could not be measured, 3 a usage error.
 
+mod mcp;
+mod measure;
+
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -9,6 +13,7 @@ use clap::{Parser, Subcommand};
 use dyno_host::{Audio, Error, Plugin, find_helper};
 use serde_json::{Value, json};
 
+const FAILED: u8 = 1;
 const UNMEASURED: u8 = 2;
 const USAGE: u8 = 3;
 
@@ -60,6 +65,55 @@ enum Command {
         #[arg(long)]
         realtime: bool,
     },
+
+    /// Measure a plugin: dyno measure step vst3:Cryo --ref au:Reference. Writes a report folder.
+    Measure {
+        /// What to measure: step, and the other kinds as they are built.
+        kind: String,
+
+        plugin: String,
+
+        /// A reference plugin measured the same way and laid over it.
+        #[arg(long = "ref", value_name = "PLUGIN")]
+        reference: Option<String>,
+
+        /// The measurement's settings as JSON: --with '{"frequency": 500, "high_db": -3}'.
+        #[arg(long, value_name = "JSON")]
+        with: Option<String>,
+
+        /// A parameter by name, set from the plugin's own text for a value: --set "Ratio=8:1". Repeatable.
+        #[arg(long = "set", value_name = "NAME=TEXT")]
+        sets: Vec<String>,
+
+        /// Where to write the report (default: reports/<plugin>-<time>).
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+
+        #[arg(long, default_value_t = 48000.0)]
+        rate: f64,
+
+        #[arg(long, default_value_t = 512)]
+        block: usize,
+
+        /// Tell the plugin it is playing live rather than bouncing.
+        #[arg(long)]
+        realtime: bool,
+    },
+
+    /// Serve Plugin Dyno's tools over the Model Context Protocol on stdio, for agents.
+    Mcp,
+
+    /// Run everything a spec names, with its settings and limits. Writes a report folder.
+    Run {
+        spec: PathBuf,
+
+        /// Only the measurements with this name. Repeatable.
+        #[arg(long, value_name = "NAME")]
+        only: Vec<String>,
+
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -78,6 +132,16 @@ fn main() -> ExitCode {
         );
     };
 
+    if let Command::Mcp = cli.command {
+        return match mcp::serve(helper) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("dyno: {}", problem.message);
+                ExitCode::from(problem.code)
+            }
+        };
+    }
+
     let result = match &cli.command {
         Command::Plugins { format } => plugins(&helper, format.as_deref()),
         Command::Describe { plugin } => describe(&helper, plugin),
@@ -88,6 +152,30 @@ fn main() -> ExitCode {
             block,
             realtime,
         } => probe(&helper, plugin, sets, *rate, *block, *realtime),
+        Command::Measure {
+            kind,
+            plugin,
+            reference,
+            with,
+            sets,
+            out,
+            rate,
+            block,
+            realtime,
+        } => measure_command(
+            &helper,
+            kind,
+            plugin,
+            reference.as_deref(),
+            with.as_deref(),
+            sets,
+            out.clone(),
+            *rate,
+            *block,
+            *realtime,
+        ),
+        Command::Run { spec, only, out } => measure::run(&helper, spec, only, out.clone()),
+        Command::Mcp => unreachable!("served above"),
     };
 
     report(&cli, result)
@@ -243,7 +331,7 @@ fn probe(
     let warm_up = loaded.warm_up()?;
 
     let seconds = 1.0;
-    let tone = sine(1000.0, -12.0, (rate * seconds) as usize, rate);
+    let tone = dyno_signal::sine(1000.0, -12.0, (rate * seconds) as usize, rate);
     let output = loaded.render(&Audio::repeated(&tone, 2), None)?;
     let latency = loaded.info().latency;
 
@@ -299,9 +387,45 @@ fn probe(
     })
 }
 
-fn sine(frequency: f64, db: f64, frames: usize, rate: f64) -> Vec<f32> {
-    let amplitude = 10f64.powf(db / 20.0);
-    (0..frames)
-        .map(|i| (amplitude * (std::f64::consts::TAU * frequency * i as f64 / rate).sin()) as f32)
+fn parse_sets(sets: &[String]) -> Result<BTreeMap<String, String>, Problem> {
+    sets.iter()
+        .map(|set| match set.split_once('=') {
+            Some((name, text)) => Ok((name.trim().to_owned(), text.trim().to_owned())),
+            None => Err(Problem::usage(format!("--set takes NAME=TEXT, not {set}"))),
+        })
         .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_command(
+    helper: &std::path::Path,
+    kind: &str,
+    plugin: &str,
+    reference: Option<&str>,
+    with: Option<&str>,
+    sets: &[String],
+    out: Option<PathBuf>,
+    rate: f64,
+    block: usize,
+    realtime: bool,
+) -> Result<Found, Problem> {
+    let settings = match with {
+        Some(text) => serde_json::from_str(text).map_err(|e| Problem::usage(format!("--with: {e}")))?,
+        None => Value::Null,
+    };
+    let request = measure::request(kind, settings)?;
+    let setup = measure::Setup { rate, block, realtime };
+    let measured = measure::one(
+        helper,
+        plugin,
+        reference,
+        &parse_sets(sets)?,
+        &request,
+        &Default::default(),
+        &setup,
+    )?;
+    measure::finish(
+        dyno_report::Report::new(plugin, reference, vec![(request.title().to_owned(), measured)]),
+        out,
+    )
 }
