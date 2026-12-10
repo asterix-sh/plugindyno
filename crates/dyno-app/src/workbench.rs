@@ -647,6 +647,25 @@ impl Workbench {
         }
     }
 
+    /// Shows the figure `id` zoomed to `at`, where a finding was found.
+    fn show_place(&mut self, id: &str, at: f64, cx: &mut Context<Self>) {
+        let Some((i, figure)) = self.measured().and_then(|m| {
+            m.figures
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.id == id)
+                .map(|(i, f)| (i, f.clone()))
+        }) else {
+            return;
+        };
+        self.figure = i;
+        self.plot.update(cx, |plot, cx| {
+            plot.set(figure, cx);
+            plot.focus(at, cx);
+        });
+        cx.notify();
+    }
+
     fn choose_tool(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(&tool) = Tool::ALL.get(index) {
             self.tool = tool;
@@ -1602,48 +1621,58 @@ fn empty(icon: Icon, title: String, detail: String, cx: &mut Context<Workbench>)
 fn metric_list(o: &Measured, collapsed: &HashSet<&'static str>, cx: &mut Context<Workbench>) -> impl IntoElement {
     let faults = o.failures();
     let warning = cx.theme().warning;
-    let summary = if faults > 0 {
-        v_flex()
-            .m_3()
-            .p_3()
-            .gap_1()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(with_alpha(warning, 0.4))
-            .bg(with_alpha(warning, 0.08))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(warning)
-                    .child(match faults {
-                        1 => "A fails 1 of its limits".to_string(),
-                        n => format!("A fails {n} of its limits"),
-                    }),
-            )
-            .child(
+    let judged = o.metrics.iter().any(|m| m.verdict != Verdict::Info);
+    let (title, tone) = match (faults, judged) {
+        (0, false) => ("Nothing here has a limit".to_string(), None),
+        (0, true) => ("A passes all of its limits".to_string(), None),
+        (1, _) => ("A fails 1 of its limits".to_string(), Some(warning)),
+        (n, _) => (format!("A fails {n} of its limits"), Some(warning)),
+    };
+    let (border, ink, quiet) = (cx.theme().border, cx.theme().foreground, cx.theme().muted_foreground);
+    let summary = v_flex()
+        .m_3()
+        .p_3()
+        .gap_2()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(tone.map_or(border, |t| with_alpha(t, 0.4)))
+        .when_some(tone, |d, t| d.bg(with_alpha(t, 0.08)))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tone.unwrap_or(ink))
+                .child(title),
+        )
+        .children(o.findings.iter().enumerate().map(|(i, finding)| {
+            let place = finding.at.zip(finding.figure.clone());
+            let dot = match finding.verdict {
+                Verdict::Fail | Verdict::Near => warning,
+                Verdict::Pass | Verdict::Info => quiet,
+            };
+            h_flex()
+                .id(SharedString::from(format!("finding-{i}")))
+                .items_start()
+                .gap_2()
+                .text_xs()
+                .text_color(ink)
+                .child(div().mt(px(5.0)).size(px(5.0)).flex_none().rounded_full().bg(dot))
+                .child(div().flex_1().min_w_0().child(finding.text.clone()))
+                .when_some(place, |row, (at, figure)| {
+                    row.cursor_pointer()
+                        .rounded(px(4.0))
+                        .hover(|s| s.opacity(0.8))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_place(&figure, at, cx)))
+                })
+        }))
+        .when_some(o.reference.clone(), |d, b| {
+            d.child(
                 div()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(match &o.reference {
-                        Some(b) => format!("Beside {b}, the reference."),
-                        None => "No reference to compare with.".into(),
-                    }),
+                    .text_color(quiet)
+                    .child(format!("Beside {b}, the reference.")),
             )
-    } else {
-        v_flex()
-            .m_3()
-            .p_3()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("A passes all of its limits"),
-            )
-    };
+        });
 
     let mut sections: Vec<(&'static str, Vec<&Metric>)> = vec![
         ("Failed", vec![]),
