@@ -143,6 +143,12 @@ impl Report {
         for entry in &self.measurements {
             let m = &entry.measured;
             let _ = writeln!(s, "## {} ({})\n", entry.name, verdict_word(m.verdict));
+            for finding in &m.findings {
+                let _ = writeln!(s, "- {}", finding.text);
+            }
+            if !m.findings.is_empty() {
+                s.push('\n');
+            }
             for picture in entry.pictures.iter().filter(|p| p.ends_with(".png")) {
                 let _ = writeln!(s, "![{}]({picture})\n", entry.name);
             }

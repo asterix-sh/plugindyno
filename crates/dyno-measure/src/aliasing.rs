@@ -1,5 +1,5 @@
 use dyno_analysis::{Limits, Metric, Verdict, alias_free, sort_aliasing, spectrogram, spectrum};
-use dyno_host::{Error, Plugin};
+use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, Heat, Mark, Role, Trace};
 use dyno_signal::{Sweep, sine};
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ impl Default for Aliasing {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     settings: &Aliasing,
@@ -56,10 +56,7 @@ pub fn measure(
     if settings.rate == rate {
         return run(plugin, name, request, settings, limits);
     }
-    let (block, channels) = (
-        plugin.block(),
-        plugin.info().inputs.first().map_or(2, |b| b.channels.max(1)),
-    );
+    let (block, channels) = (plugin.block(), plugin.input_channels());
     plugin.prepare(settings.rate, block, channels, false)?;
     let measured = run(plugin, name, request, settings, limits);
     plugin.prepare(rate, block, channels, false)?;
@@ -67,7 +64,7 @@ pub fn measure(
 }
 
 fn run(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     settings: &Aliasing,

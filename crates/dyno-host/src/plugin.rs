@@ -229,6 +229,24 @@ impl Plugin {
         Ok((audio, answer))
     }
 
+    /// Opens the plugin's own window, in its helper's process. Parameters moved there arrive as events.
+    pub fn open_editor(&mut self) -> Result<()> {
+        self.helper
+            .request(json!({ "cmd": "open_editor" }), None, self.timeout)
+            .map(|_| ())
+    }
+
+    pub fn close_editor(&mut self) -> Result<()> {
+        self.helper
+            .request(json!({ "cmd": "close_editor" }), None, self.timeout)
+            .map(|_| ())
+    }
+
+    /// What the plugin does by itself from now on: see [`Helper::take_events`].
+    pub fn take_events(&mut self) -> Option<std::sync::mpsc::Receiver<crate::Event>> {
+        self.helper.take_events()
+    }
+
     pub fn reset(&mut self) -> Result<()> {
         self.helper
             .request(json!({ "cmd": "reset" }), None, self.timeout)
@@ -254,7 +272,10 @@ impl Plugin {
             thread::sleep(Duration::from_millis(25));
         };
 
-        self.reset()?;
+        // Prepared again, not only reset: a reset is the plugin's to honour, and an Audio Unit's delay line (Apple's
+        // AUSampleDelay) kept the warm-up tone through one, so the first samples of a measurement differed by block size.
+        let (rate, block, channels, realtime) = (self.rate, self.block, self.channels, self.realtime);
+        self.prepare(rate, block, channels, realtime)?;
         Ok(result)
     }
 }

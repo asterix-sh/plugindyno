@@ -25,6 +25,15 @@ fn unity_gain_nulls_against_dry() {
 }
 
 #[test]
+fn a_plugin_that_changes_nothing_says_so_first() {
+    let a = null("DynoGain", None, Against::Dry);
+    assert!(a.findings[0].text.starts_with("Its output is its input, bit for bit"), "{:?}", a.findings);
+
+    let b = null("DynoGain", Some("-6"), Against::Dry);
+    assert!(b.findings.iter().all(|f| !f.text.starts_with("Its output is its input")), "{:?}", b.findings);
+}
+
+#[test]
 fn six_db_down_leaves_half_the_signal() {
     let a = null("DynoGain", Some("-6"), Against::Dry);
     // The output is the input times 10^(-6/20), so what is left is the input times 1 - 0.50119, 6.04 dB below

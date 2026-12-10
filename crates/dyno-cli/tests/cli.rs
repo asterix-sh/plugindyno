@@ -105,3 +105,74 @@ fn a_crash_is_unmeasured() {
     ]);
     assert_eq!(code, 2);
 }
+
+#[test]
+fn a_plugin_nulls_against_itself_as_the_reference() {
+    let gain = fixture("DynoGain");
+    let out = scratch("null-pair");
+    let (code, json) = dyno(&[
+        "--json",
+        "measure",
+        "null",
+        &gain,
+        "--ref",
+        &gain,
+        "--with",
+        r#"{"against": "reference"}"#,
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let rms = report["measurements"][0]["metrics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "null.rms_dbfs")
+        .unwrap()["value"]
+        .as_f64()
+        .unwrap();
+    assert!(rms < -150.0, "{rms}");
+}
+
+#[test]
+fn plugins_in_a_row_are_measured_as_one() {
+    let chain = format!("{} + {}", fixture("DynoDelay"), fixture("DynoDelay"));
+    let out = scratch("series");
+    let (code, json) = dyno(&["--json", "measure", "latency", &chain, "--out", out.to_str().unwrap()]);
+    assert_eq!(code, 0, "{json}");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let metric = |id: &str| {
+        report["measurements"][0]["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap()["value"]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(metric("latency.reported_samples"), 128.0);
+    assert!((metric("latency.measured_samples") - 128.0).abs() < 0.25);
+    assert_eq!(report["measurements"][0]["plugin"], "DynoDelay + DynoDelay");
+}
+
+#[test]
+fn an_interface_that_is_not_there_is_unmeasured() {
+    let (code, _) = dyno(&[
+        "measure",
+        "step",
+        "hw:No Such Interface",
+        "--out",
+        scratch("hw").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2);
+    let (code, _) = dyno(&[
+        "measure",
+        "step",
+        "hw:Anything:out=1",
+        "--out",
+        scratch("hw2").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3, "one channel where two are needed is a usage error");
+}

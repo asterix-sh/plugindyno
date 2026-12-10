@@ -15,6 +15,7 @@ path = "src/main.rs"
 base64 = "0.22"
 clap.workspace = true
 dyno-analysis = { path = "../dyno-analysis" }
+dyno-hardware = { path = "../dyno-hardware" }
 dyno-host.workspace = true
 dyno-measure = { path = "../dyno-measure" }
 dyno-plot = { path = "../dyno-plot" }

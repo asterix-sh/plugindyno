@@ -5,6 +5,7 @@
 mod aliasing;
 mod curve;
 mod decay;
+mod findings;
 mod harmonics;
 mod latency;
 mod null;
@@ -17,16 +18,17 @@ mod timing;
 pub use aliasing::Aliasing;
 pub use curve::Curve;
 pub use decay::Decay;
+pub use findings::{Finding, findings};
 pub use harmonics::Harmonics;
 pub use latency::Latency;
 pub use null::{Against, Noise, Null, null_pair};
 pub use response::Response;
-pub use scope::{Scope, Signal};
+pub use scope::{Feed, Scope, Signal, View};
 pub use speed::Speed;
 pub use timing::Timing;
 
 use dyno_analysis::{Limits, Metric, Verdict};
-use dyno_host::{Audio, Error, Plugin};
+use dyno_host::{Audio, Error, Processor};
 use dyno_plot::{Figure, Role};
 use serde::{Deserialize, Serialize};
 
@@ -82,7 +84,11 @@ impl Request {
             Request::Curve(_) => "Static curve",
             Request::Timing(_) => "Attack and release",
             Request::Latency(_) => "Latency",
-            Request::Null(_) => "Null",
+            Request::Null(n) => match n.against {
+                Against::Dry => "Null against dry",
+                Against::Itself => "Null against itself",
+                Against::Reference => "Null against the reference",
+            },
             Request::Speed(_) => "Speed",
             Request::Harmonics(_) => "Harmonics",
             Request::Aliasing(_) => "Aliasing",
@@ -107,13 +113,16 @@ pub struct Measured {
     pub rate: f64,
     /// The worst verdict among the numbers: fail, near, pass, or info when nothing has a limit.
     pub verdict: Verdict,
+    /// What matters, in sentences, worst first; worked out from the metrics, so read those for the numbers.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
     pub metrics: Vec<Metric>,
     pub figures: Vec<Figure>,
 }
 
 impl Measured {
     pub fn new(plugin: &str, request: &Request, rate: f64, metrics: Vec<Metric>, figures: Vec<Figure>) -> Self {
-        Self {
+        let mut measured = Self {
             kind: request.kind().into(),
             title: request.title().into(),
             plugin: plugin.into(),
@@ -121,9 +130,12 @@ impl Measured {
             request: request.clone(),
             rate,
             verdict: worst(&metrics),
+            findings: vec![],
             metrics,
             figures,
-        }
+        };
+        measured.findings = findings(&measured);
+        measured
     }
 
     pub fn metric(&self, id: &str) -> Option<&Metric> {
@@ -163,7 +175,7 @@ pub fn short_name(plugin: &str) -> String {
 
 /// Measures `plugin`, which must already be prepared at `rate`, and warmed up if it needs it.
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     rate: f64,
@@ -200,17 +212,45 @@ pub fn compare(mut a: Measured, b: &Measured) -> Measured {
     for metric in &mut a.metrics {
         metric.reference = b.metric(&metric.id).map(|m| m.value);
     }
+    a.findings = findings(&a);
     a
 }
 
 /// Puts `signal` through the plugin on every channel and gives back the first channel, as long as the signal, with
 /// the latency the plugin reports taken off. The plugin is reset first.
-pub fn render_aligned(plugin: &mut Plugin, signal: &[f32]) -> Result<Vec<f32>, Error> {
+/// Puts `left` and `right` through the plugin and gives back its left and right, aligned as [`render_aligned`]
+/// does. A plugin with one input channel hears the two mixed.
+pub fn render_aligned_stereo(
+    plugin: &mut dyn Processor,
+    left: &[f32],
+    right: &[f32],
+) -> Result<(Vec<f32>, Vec<f32>), Error> {
     plugin.reset()?;
-    let latency = plugin.info().latency.max(0) as usize;
+    let latency = plugin.latency().max(0) as usize;
+    let pad = |x: &[f32]| {
+        let mut x = x.to_vec();
+        x.resize(x.len() + latency, 0.0);
+        x
+    };
+    let input = match plugin.input_channels() {
+        1 => Audio::from_channels(&[pad(&left
+            .iter()
+            .zip(right)
+            .map(|(l, r)| (l + r) / 2.0)
+            .collect::<Vec<_>>())]),
+        _ => Audio::from_channels(&[pad(left), pad(right)]),
+    };
+    let output = plugin.render(&input, None)?;
+    let take = |c: usize| output.channel(c.min(output.channels - 1))[latency..latency + left.len()].to_vec();
+    Ok((take(0), take(1)))
+}
+
+pub fn render_aligned(plugin: &mut dyn Processor, signal: &[f32]) -> Result<Vec<f32>, Error> {
+    plugin.reset()?;
+    let latency = plugin.latency().max(0) as usize;
     let mut padded = signal.to_vec();
     padded.resize(signal.len() + latency, 0.0);
-    let channels = plugin.info().inputs.first().map_or(2, |b| b.channels.max(1));
+    let channels = plugin.input_channels();
     let output = plugin.render(&Audio::repeated(&padded, channels), None)?;
     Ok(output.channel(0)[latency..latency + signal.len()].to_vec())
 }

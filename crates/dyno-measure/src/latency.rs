@@ -1,5 +1,5 @@
 use dyno_analysis::{Limit, Limits, Metric, SILENT_DB, Verdict, delay, residue};
-use dyno_host::{Audio, Error, Plugin};
+use dyno_host::{Audio, Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::white_noise;
 use serde::{Deserialize, Serialize};
@@ -37,9 +37,11 @@ pub fn default_latency_limits() -> Limits {
         (
             "latency.difference_samples",
             Limit {
-                min: Some(-0.25),
-                max: Some(0.25),
-                why: Some("a default: the latency a plugin reports must be its delay, within a quarter sample".into()),
+                // A plugin reports whole samples, and any filter in it shifts the phase by a fraction of one, so
+                // within half a sample it reported the right number.
+                min: Some(-0.5),
+                max: Some(0.5),
+                why: Some("a default: the latency a plugin reports must be its delay, to the nearest sample".into()),
             },
         ),
         (
@@ -56,7 +58,7 @@ pub fn default_latency_limits() -> Limits {
 }
 
 /// Prepares the plugin again with its own channels, and waits out any silence after it.
-pub(crate) fn prepare_as(plugin: &mut Plugin, rate: f64, block: usize, realtime: bool) -> Result<(), Error> {
+pub(crate) fn prepare_as(plugin: &mut dyn Processor, rate: f64, block: usize, realtime: bool) -> Result<(), Error> {
     let channels = plugin.channels();
     plugin.prepare(rate, block, channels, realtime)?;
     plugin.warm_up()?;
@@ -73,7 +75,7 @@ struct Run {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     latency: &Latency,
@@ -103,10 +105,20 @@ pub fn measure(
         ));
     };
     let setting = format!("at {} Hz in blocks of {}", at.rate, at.block);
+    // Samples mean nothing without their rate (150 at 44.1 kHz is 163 at 48), so the names carry it and the delay
+    // is also given in milliseconds, the same at every rate.
+    let khz = format!("{} kHz", at.rate / 1000.0);
+    metrics.push(Metric::new(
+        "latency.measured_ms",
+        "Measured latency",
+        at.measured.unwrap_or_default() / at.rate * 1000.0,
+        "ms",
+        &format!("the delay found by cross-correlation, {setting}"),
+    ));
     metrics.push(
         Metric::new(
             "latency.measured_samples",
-            "Measured latency",
+            &format!("Measured latency at {khz}"),
             at.measured.unwrap_or_default(),
             "samples",
             &format!("the delay found by cross-correlation, {setting}"),
@@ -116,7 +128,7 @@ pub fn measure(
     metrics.push(
         Metric::new(
             "latency.reported_samples",
-            "Reported latency",
+            &format!("Reported latency at {khz}"),
             at.reported as f64,
             "samples",
             &format!("the latency the plugin reports, {setting}"),
@@ -218,12 +230,12 @@ fn rates(latency: &Latency) -> Vec<f64> {
     rates
 }
 
-fn render(plugin: &mut Plugin, latency: &Latency) -> Result<Vec<Run>, Error> {
+fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Error> {
     let mut blocks = latency.blocks.clone();
     blocks.sort_unstable();
     blocks.dedup();
     let realtime = plugin.realtime();
-    let channels = plugin.info().inputs.first().map_or(2, |b| b.channels.max(1));
+    let channels = plugin.input_channels();
 
     let mut runs = Vec::new();
     for rate in rates(latency) {
@@ -241,7 +253,7 @@ fn render(plugin: &mut Plugin, latency: &Latency) -> Result<Vec<Run>, Error> {
                 rate,
                 block,
                 measured: delay(&noise, &output, longest),
-                reported: plugin.info().latency,
+                reported: plugin.latency(),
                 output,
             });
         }

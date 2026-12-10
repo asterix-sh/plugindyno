@@ -49,19 +49,33 @@ cargo test --workspace
 | `null` | What is left after taking away the dry signal, or a second run |
 | `speed` | Time per block against the block's length |
 
+Each measurement also says what it found in plain sentences, worst first: what is past its limit and by how
+much, what is close to one, and where the plugin differs most from its reference.
+
 `dyno measure step <plugin> --ref <plugin>` measures one thing and writes a report folder (`report.json`,
 `summary.md`, every figure as SVG and PNG); `dyno run <spec.toml>` runs everything a spec names, with its limits.
 Exit codes: 0 passed, 1 a limit failed, 2 could not be measured, 3 a usage error.
 
 `dyno mcp` serves the same over the Model Context Protocol on stdio: `list_plugins`, `describe_plugin`, `measure`,
-`run_spec` and `read_report`, each answering with a line naming what failed, the JSON, and the figures as pictures.
+`run_spec` and `read_report`, each answering with what it found in sentences (worst first, each naming its
+metric), the JSON, and the figures as pictures.
 For Claude Code:
 
 ```bash
 claude mcp add plugin-dyno -- /path/to/plugindyno/target/release/dyno mcp
 ```
 
-`cargo run -p dyno-app` opens the window, measuring the two test compressors to start with. `cargo run -p dyno-cli
+Anywhere a plugin goes, a chain goes too (`"vst3:EQ + vst3:Compressor"`, measured as one), and so does outboard
+gear through an audio interface: `dyno interfaces` lists them, and `hw:<name>` (or `hw:<name>:out=3,4:in=3,4`)
+plays the signals out of two outputs and records them from two inputs, with the loop's round trip measured first
+and taken off as its latency.
+
+`cargo run -p dyno-app` opens the window, measuring the two test compressors to start with. Chain A is measured,
+chain B is the reference; ⌘K finds a plugin, a tool or an interface to add. In a graph, scroll zooms across, Option
+and scroll zooms the height, dragging pans and a double-click shows everything; Fit fits the height to what is
+shown and Export writes the picture as SVG and PNG. A number explains itself on hover, and clicking one zooms to
+where it was found. ⌘Return measures again, ⌘S saves a report, ⌘1 to ⌘9 pick a tool. Every control has an
+accessibility name, so the window can be driven by a desktop agent too. `cargo run -p dyno-cli
 -- plugins` lists what is installed, `cargo run -p dyno-cli -- describe vst3:<name>`
 describes one, and `cargo run -p dyno-cli -- probe au:<name>` puts a tone through it. Add `--json` for output a
 program can read.

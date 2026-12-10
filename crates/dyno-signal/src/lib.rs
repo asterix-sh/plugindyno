@@ -43,7 +43,7 @@ impl Default for Step {
             high_db: -6.0,
             before: 0.5,
             hold: 1.0,
-            after: 2.0,
+            after: 4.0,
         }
     }
 }

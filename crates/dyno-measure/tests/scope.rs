@@ -40,3 +40,27 @@ fn a_saturators_curve_bends() {
     let top = curve.ys.iter().fold(0f64, |m, v| m.max(v.abs()));
     assert!(top < 0.5, "tanh(2x)/2 never reaches a half: {top}");
 }
+
+#[test]
+fn a_gain_keeps_its_sides_apart() {
+    use dyno_measure::{Feed, Scope, View};
+    let mut gain = load("DynoGain");
+    let only_left = |view| {
+        Request::Scope(Scope {
+            feed: Feed::Left,
+            view,
+            ..Scope::default()
+        })
+    };
+
+    let right = measure(&mut gain, "DynoGain", &only_left(View::Right), RATE, &Limits::new()).unwrap();
+    let (peak, _) = verdict(&right, "output.peak_dbfs");
+    assert!(
+        peak < -150.0,
+        "nothing fed the right, so nothing comes out of it: {peak}"
+    );
+
+    let mid = measure(&mut gain, "DynoGain", &only_left(View::Mid), RATE, &Limits::new()).unwrap();
+    let (gain_db, _) = verdict(&mid, "fundamental.gain_db");
+    assert!(gain_db.abs() < 0.01, "the mid in and out are the same half: {gain_db}");
+}

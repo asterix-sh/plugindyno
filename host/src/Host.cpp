@@ -3,6 +3,12 @@
 #include <chrono>
 #include <stdexcept>
 
+#include <pluginterfaces/vst/ivstaudioprocessor.h>
+
+#if JUCE_MAC
+ #include <AudioToolbox/AudioToolbox.h>
+#endif
+
 namespace dyno
 {
 namespace
@@ -26,6 +32,39 @@ juce::String shortFormatName (const juce::String& juceName)
 juce::var object()
 {
     return juce::var (new juce::DynamicObject());
+}
+
+// The latency the plugin itself reports now. JUCE's own copy lags: for a VST3 it is read before the plugin is
+// switched on (when most set it) and corrected later through the plugin's message queue, which a busy machine can
+// leave behind the next render. So ask the plugin, and fall back on JUCE's copy for formats with no way to.
+int latencyOf (const juce::AudioPluginInstance& p)
+{
+    if (auto* vst3 = p.getVST3Client())
+    {
+        if (auto* component = vst3->getIComponentPtr())
+        {
+            Steinberg::Vst::IAudioProcessor* processor = nullptr;
+            if (component->queryInterface (Steinberg::Vst::IAudioProcessor::iid, (void**) &processor) == Steinberg::kResultOk
+                && processor != nullptr)
+            {
+                const auto samples = (int) processor->getLatencySamples();
+                processor->release();
+                return juce::jmax (0, samples);
+            }
+        }
+    }
+
+   #if JUCE_MAC
+    if (auto* au = p.getAudioUnitClient())
+    {
+        Float64 seconds = 0;
+        UInt32 size = sizeof (seconds);
+        if (AudioUnitGetProperty (au->getAudioUnitHandle(), kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &seconds, &size) == noErr)
+            return juce::jmax (0, juce::roundToInt (seconds * p.getSampleRate()));
+    }
+   #endif
+
+    return p.getLatencySamples();
 }
 
 // Runs fn on the message thread and waits for it. The reader thread must never hold up the message thread
@@ -91,20 +130,70 @@ juce::Optional<juce::AudioPlayHead::PositionInfo> Host::PlayHead::getPosition() 
     return info;
 }
 
-Host::Host()
+namespace
 {
-    juce::addHeadlessDefaultFormatsToManager (formats);
+// The plugin's own window. Closing it hides it; the plugin stays loaded.
+struct EditorWindow final : juce::DocumentWindow
+{
+    EditorWindow (const juce::String& name, juce::AudioProcessorEditor* editor)
+        : DocumentWindow (name, juce::Colours::black, DocumentWindow::closeButton)
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (editor, true);
+        setResizable (editor->isResizable(), false);
+        centreWithSize (getWidth(), getHeight());
+    }
+
+    void closeButtonPressed() override { setVisible (false); }
+};
+} // namespace
+
+Host::Host (std::function<void (juce::var)> emitTo) : emit (std::move (emitTo))
+{
+    juce::addDefaultFormatsToManager (formats);
 }
 
 Host::~Host() = default;
 
 void Host::unloadOnMessageThread()
 {
-    if (instance != nullptr && prepared)
-        instance->releaseResources();
+    window.reset();
+
+    if (instance != nullptr)
+    {
+        instance->removeListener (this);
+
+        if (prepared)
+            instance->releaseResources();
+    }
 
     instance.reset();
     prepared = false;
+}
+
+void Host::audioProcessorParameterChanged (juce::AudioProcessor* p, int index, float value)
+{
+    if (setting)
+        return;
+
+    auto e = object();
+    e.getDynamicObject()->setProperty ("event", "parameter");
+    e.getDynamicObject()->setProperty ("index", index);
+    e.getDynamicObject()->setProperty ("value", value);
+    if (auto* param = p->getParameters()[index])
+        e.getDynamicObject()->setProperty ("text", param->getText (value, 128));
+    emit (e);
+}
+
+void Host::audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details)
+{
+    if (! details.latencyChanged)
+        return;
+
+    auto e = object();
+    e.getDynamicObject()->setProperty ("event", "latency");
+    e.getDynamicObject()->setProperty ("latency", latencyOf (plugin()));
+    emit (e);
 }
 
 juce::var Host::handle (const juce::String& command, const juce::var& request, const Audio& in, Audio& out)
@@ -118,6 +207,8 @@ juce::var Host::handle (const juce::String& command, const juce::var& request, c
     if (command == "render")   return render (request, in, out);
     if (command == "reset")    return reset();
     if (command == "unload")   return unload();
+    if (command == "open_editor")  return openEditor();
+    if (command == "close_editor") return closeEditor();
 
     fail ("unknown command: " + command);
 }
@@ -254,6 +345,7 @@ juce::var Host::load (const juce::var& request)
     formatName = shortFormatName (format->getName());
     playHead.sampleRate = rate;
     instance->setPlayHead (&playHead);
+    instance->addListener (this);
     prepared = false;
 
     return info();
@@ -282,7 +374,7 @@ juce::var Host::info() const
     o->setProperty ("category", d.category);
     o->setProperty ("inputs", describeBuses (p, true));
     o->setProperty ("outputs", describeBuses (p, false));
-    o->setProperty ("latency", p.getLatencySamples());
+    o->setProperty ("latency", latencyOf (p));
     o->setProperty ("tail", p.getTailLengthSeconds());
     o->setProperty ("parameters", p.getParameters().size());
     return r;
@@ -355,13 +447,58 @@ juce::AudioProcessorParameter& Host::findParameter (const juce::var& key) const
     fail ("no parameter called " + wanted);
 }
 
+// A parameter's value, 0 to 1, for its own text. Apple's Audio Units without value strings answer getValueForText with
+// the plain number ("48" for 48 samples), not 0 to 1: then the value is found whose own text says that number,
+// assuming its text grows (or shrinks) steadily along its range.
+static float valueForText (juce::AudioProcessorParameter& param, const juce::String& text)
+{
+    const auto value = param.getValueForText (text);
+    const auto at = [&param] (float v) { return param.getText (v, 128).getDoubleValue(); };
+    const auto wanted = text.getDoubleValue();
+    const auto readsBack = [&] (float v)
+    {
+        const auto shown = param.getText (v, 128);
+        return shown.equalsIgnoreCase (text) || ! text.containsAnyOf ("0123456789")
+               || std::abs (shown.getDoubleValue() - wanted) <= 1.0e-3 * juce::jmax (1.0, std::abs (wanted));
+    };
+
+    // An Audio Unit's plain number can fall inside 0 to 1 too ("1" for a term that goes up to 20): kept only when
+    // its own text reads back as asked.
+    if (value >= 0.0f && value <= 1.0f && readsBack (value))
+        return value;
+
+    const auto rising = at (1.0f) >= at (0.0f);
+
+    if (wanted < juce::jmin (at (0.0f), at (1.0f)) || wanted > juce::jmax (at (0.0f), at (1.0f)))
+        return value;
+
+    // The values whose text reads `wanted` are a run (an integer's text covers half a step either side of it): its
+    // first value, then its last, and the middle of the two.
+    const auto edge = [&] (bool past)
+    {
+        auto lo = 0.0f, hi = 1.0f;
+
+        for (int step = 0; step < 40; ++step)
+        {
+            const auto middle = 0.5f * (lo + hi);
+            const auto shown = at (middle);
+            const auto below = past ? (rising ? shown <= wanted : shown >= wanted) : (rising ? shown < wanted : shown > wanted);
+            (below ? lo : hi) = middle;
+        }
+
+        return 0.5f * (lo + hi);
+    };
+
+    return 0.5f * (edge (false) + edge (true));
+}
+
 juce::var Host::set (const juce::var& request)
 {
     auto& param = findParameter (request["param"]);
     float value = 0.0f;
 
     if (request.hasProperty ("text"))
-        value = param.getValueForText (request["text"].toString());
+        value = valueForText (param, request["text"].toString());
     else if (request.hasProperty ("value"))
         value = (float) (double) request["value"];
     else
@@ -370,9 +507,11 @@ juce::var Host::set (const juce::var& request)
     if (! (value >= 0.0f && value <= 1.0f))
         fail ("value out of 0 to 1: " + juce::String (value));
 
+    setting = true;
     param.beginChangeGesture();
     param.setValueNotifyingHost (value);
     param.endChangeGesture();
+    setting = false;
 
     auto r = object();
     auto* o = r.getDynamicObject();
@@ -415,12 +554,6 @@ juce::var Host::prepare (const juce::var& request)
     p.setNonRealtime (! realtime);
     p.setRateAndBufferSizeDetails (rate, block);
     p.prepareToPlay (rate, block);
-
-    // A VST3 that changes its latency in prepareToPlay says so through its own copy of JUCE's message queue, a
-    // different queue on the same run loop as ours, so the two are not ordered. One pass of the loop delivers the
-    // plugin's notice, which posts the host's update to our queue; a second pass runs that. Three, for margin.
-    for (int pass = 0; pass < 3; ++pass)
-        onMessageThread ([] {});
 
     prepared = true;
     blockSize = block;
@@ -483,7 +616,7 @@ juce::var Host::render (const juce::var& request, const Audio& in, Audio& out)
 
     auto r = object();
     auto* o = r.getDynamicObject();
-    o->setProperty ("latency", p.getLatencySamples());
+    o->setProperty ("latency", latencyOf (p));
     o->setProperty ("block", block);
     o->setProperty ("ms", juce::Time::getMillisecondCounterHiRes() - started);
 
@@ -503,6 +636,47 @@ juce::var Host::reset()
 juce::var Host::unload()
 {
     onMessageThread ([this] { unloadOnMessageThread(); });
+    return object();
+}
+
+juce::var Host::openEditor()
+{
+    auto& p = plugin();
+
+    if (! p.hasEditor())
+        fail (p.getName() + " has no window of its own");
+
+    juce::String error;
+    onMessageThread ([&]
+    {
+        if (window == nullptr)
+        {
+            auto* editor = p.createEditorAndMakeActive();
+
+            if (editor == nullptr)
+            {
+                error = p.getName() + " did not make its window";
+                return;
+            }
+
+            window = std::make_unique<EditorWindow> (p.getName(), editor);
+        }
+
+        juce::Process::setDockIconVisible (true);
+        juce::Process::makeForegroundProcess();
+        window->setVisible (true);
+        window->toFront (true);
+    });
+
+    if (error.isNotEmpty())
+        fail (error);
+
+    return object();
+}
+
+juce::var Host::closeEditor()
+{
+    onMessageThread ([this] { window.reset(); });
     return object();
 }
 

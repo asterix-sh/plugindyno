@@ -1,10 +1,10 @@
 use dyno_analysis::{Limits, Metric, Spectrum, Verdict, harmonic_responses, on_bin, spectrum, tone_harmonics};
-use dyno_host::{Error, Plugin};
+use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, Mark, Role, Trace};
 use dyno_signal::{Sweep, gain_to_db, sine};
 use serde::{Deserialize, Serialize};
 
-use crate::{Measured, Request, render_aligned};
+use crate::{Finding, Measured, Request, render_aligned};
 
 /// Seconds each tone plays before the half second that is read, for the plugin to settle.
 const SETTLE: f64 = 0.25;
@@ -48,7 +48,7 @@ impl Default for Harmonics {
 }
 
 /// A tone through the plugin: the frequency it was moved to, on a bin, and the spectrum of half a second of it.
-fn tone(plugin: &mut Plugin, frequency: f64, db: f64, rate: f64) -> Result<(f64, Spectrum), Error> {
+fn tone(plugin: &mut dyn Processor, frequency: f64, db: f64, rate: f64) -> Result<(f64, Spectrum), Error> {
     let frames = (rate / 2.0).round() as usize;
     let f = on_bin(frequency, rate, frames);
     let settle = (SETTLE * rate) as usize;
@@ -92,7 +92,7 @@ pub(crate) fn fault_label(m: &Metric) -> String {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     settings: &Harmonics,
@@ -312,11 +312,50 @@ pub fn measure(
         }
     }
 
-    Ok(Measured::new(
+    let mut measured = Measured::new(
         name,
         request,
         rate,
         metrics,
         vec![spectrum_figure, bars, thd_frequency, thd_level, responses_figure],
-    ))
+    );
+
+    if let Some(finding) = moves_pitch(&t.harmonics_dbc) {
+        measured.findings.insert(0, finding);
+    }
+    Ok(measured)
+}
+
+/// A harmonic louder than the tone put in: the plugin moved the pitch (a shifter, an octaver) or made a tone of its
+/// own, so THD is not distortion here. Said first, before any number is taken for one.
+fn moves_pitch(harmonics_dbc: &[f64]) -> Option<Finding> {
+    let (k, &dbc) = harmonics_dbc.iter().enumerate().find(|(_, dbc)| **dbc > 0.0)?;
+    let ordinal = match k + 2 {
+        2 => "second".to_owned(),
+        3 => "third".to_owned(),
+        n => format!("{n}th"),
+    };
+    Some(Finding {
+        verdict: Verdict::Info,
+        text: format!(
+            "Its strongest tone is the {ordinal} harmonic of the tone put in, {dbc:.1} dB above it: the plugin moves \
+             the pitch or makes a tone of its own, so these harmonics and THD do not describe distortion."
+        ),
+        metric: Some(format!("tone.h{}_dbc", k + 2)),
+        figure: None,
+        at: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moves_pitch;
+
+    #[test]
+    fn a_harmonic_louder_than_the_tone_is_said_to_move_the_pitch() {
+        let up_an_octave = moves_pitch(&[80.1, -16.0, -40.0]).expect("said");
+        assert!(up_an_octave.text.starts_with("Its strongest tone is the second harmonic"), "{}", up_an_octave.text);
+        assert_eq!(up_an_octave.metric.as_deref(), Some("tone.h2_dbc"));
+        assert!(moves_pitch(&[-55.7, -74.2, -76.9]).is_none(), "ordinary distortion says nothing");
+    }
 }

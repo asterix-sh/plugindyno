@@ -9,6 +9,7 @@
 #include "Host.h"
 
 #include <cstdio>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -52,8 +53,13 @@ bool readAudio (std::FILE* in, const juce::var& header, dyno::Audio& audio)
     return std::fread (audio.samples.data(), sizeof (float), audio.samples.size(), in) == audio.samples.size();
 }
 
+// Answers and events come from different threads, and each line, with its audio, must reach the pipe whole.
+std::mutex writing;
+
 void writeAnswer (std::FILE* out, juce::var answer, const dyno::Audio* audio)
 {
+    const std::scoped_lock lock (writing);
+
     if (audio != nullptr && audio->channels > 0)
     {
         auto header = juce::var (new juce::DynamicObject());
@@ -145,7 +151,7 @@ int main()
         return 1;
 
     juce::ScopedJuceInitialiser_GUI juce;
-    auto host = std::make_unique<dyno::Host>();
+    auto host = std::make_unique<dyno::Host> ([out] (juce::var event) { writeAnswer (out, std::move (event), nullptr); });
 
     std::thread reader ([&]
     {

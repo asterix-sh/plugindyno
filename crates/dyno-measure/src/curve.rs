@@ -1,7 +1,7 @@
 use std::f64::consts::TAU;
 
 use dyno_analysis::{Limits, Metric, Verdict, amplitude, fit_curve};
-use dyno_host::{Audio, Error, Plugin};
+use dyno_host::{Audio, Error, Processor};
 use dyno_plot::{Axis, Figure, Mark, Role, Trace};
 use dyno_signal::{db_to_gain, gain_to_db};
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ impl Curve {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     curve: &Curve,
@@ -53,10 +53,10 @@ pub fn measure(
     limits: &Limits,
 ) -> Result<Measured, Error> {
     plugin.reset()?;
-    let channels = plugin.info().inputs.first().map_or(2, |b| b.channels.max(1));
+    let channels = plugin.input_channels();
     let period = rate / curve.frequency;
     // The level changes only on whole periods, at a rising zero crossing, so no click comes with it.
-    let latency_periods = (plugin.info().latency.max(0) as f64 / period).ceil();
+    let latency_periods = (plugin.latency().max(0) as f64 / period).ceil();
     let reading = READING_PERIODS + latency_periods;
     let mut periods = 0.0;
 

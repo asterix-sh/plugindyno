@@ -41,6 +41,9 @@ enum Command {
         format: Option<String>,
     },
 
+    /// List the audio interfaces that can play and record, to measure hardware through as hw:<name>.
+    Interfaces,
+
     /// Load a plugin and describe it: buses, latency, parameters.
     Describe {
         /// vst3:<name or path>, a path to a .vst3, au:<name> or au:<type,subtype,manufacturer>.
@@ -68,7 +71,7 @@ enum Command {
 
     /// Measure a plugin: dyno measure step vst3:Cryo --ref au:Reference. Writes a report folder.
     Measure {
-        /// What to measure: step, and the other kinds as they are built.
+        /// What to measure: step, curve, timing, response, harmonics, aliasing, scope, decay, latency, null or speed.
         kind: String,
 
         plugin: String,
@@ -145,6 +148,16 @@ fn main() -> ExitCode {
     let result = match &cli.command {
         Command::Plugins { format } => plugins(&helper, format.as_deref()),
         Command::Describe { plugin } => describe(&helper, plugin),
+        Command::Interfaces => {
+            let found = dyno_hardware::interfaces();
+            let text = found
+                .iter()
+                .map(|i| format!("hw:{}  ({} out, {} in, {} Hz)", i.name, i.outputs, i.inputs, i.rate))
+                .collect();
+            let json = json!({ "ok": true, "interfaces": found.iter().map(|i| json!({
+                "name": i.name, "outputs": i.outputs, "inputs": i.inputs, "rate": i.rate })).collect::<Vec<_>>() });
+            Ok(Found { json, text, code: 0 })
+        }
         Command::Probe {
             plugin,
             sets,
@@ -414,7 +427,12 @@ fn measure_command(
         None => Value::Null,
     };
     let request = measure::request(kind, settings)?;
-    let setup = measure::Setup { rate, block, realtime };
+    let setup = measure::Setup {
+        rate,
+        block,
+        realtime,
+        stage: &|_| {},
+    };
     let measured = measure::one(
         helper,
         plugin,

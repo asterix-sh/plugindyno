@@ -1,5 +1,5 @@
 use dyno_analysis::{Limits, Metric, Verdict};
-use dyno_host::{Audio, Error, Plugin};
+use dyno_host::{Audio, Error, Processor};
 use dyno_plot::{Axis, Figure, Mark, Role, Trace};
 use dyno_signal::pink_noise;
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ impl Default for Speed {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     speed: &Speed,
@@ -149,14 +149,14 @@ pub fn measure(
 }
 
 /// Each block size, smallest first, and the time each of its blocks took in microseconds.
-fn time(plugin: &mut Plugin, speed: &Speed, rate: f64) -> Result<Vec<(usize, Vec<f64>)>, Error> {
+fn time(plugin: &mut dyn Processor, speed: &Speed, rate: f64) -> Result<Vec<(usize, Vec<f64>)>, Error> {
     let mut blocks = speed.blocks.clone();
     blocks.sort_unstable();
     blocks.dedup();
     if blocks.is_empty() {
         return Err(Error::Refused("a speed test needs one block size at least".into()));
     }
-    let channels = plugin.info().inputs.first().map_or(2, |b| b.channels.max(1));
+    let channels = plugin.input_channels();
     let noise = pink_noise(-18.0, (speed.seconds * rate).round() as usize, 1);
     let input = Audio::repeated(&noise, channels);
 

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyno_analysis::{Limits, Verdict};
-use dyno_host::Plugin;
-use dyno_measure::{Measured, Request, compare, measure, short_name};
+use dyno_host::{Plugin, Processor, Series};
+use dyno_measure::{Against, Measured, Request, compare, measure, null_pair, short_name};
 use dyno_report::Report;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,28 +14,97 @@ use serde_json::{Value, json};
 use crate::{FAILED, Found, Problem, UNMEASURED};
 
 /// How a plugin is loaded and prepared for measuring.
-pub struct Setup {
+pub struct Setup<'a> {
     pub rate: f64,
     pub block: usize,
     pub realtime: bool,
+    /// Told each stage of a measurement as it starts.
+    pub stage: &'a dyn Fn(&str),
 }
 
-/// Loads `plugin`, sets its parameters from their own text, prepares it and waits out any silence after preparing.
-/// A plugin still silent after that is unmeasurable: most often a licensed plugin that is not signed in.
-pub fn open(helper: &Path, plugin: &str, sets: &BTreeMap<String, String>, setup: &Setup) -> Result<Plugin, Problem> {
-    let mut loaded = Plugin::load(helper, plugin, setup.rate, setup.block)?;
-    for (name, text) in sets {
-        loaded.set_text(name, text)?;
+/// Loads `plugin`, or several written `a + b + c` in a row, each in its own helper. A parameter is set, from its
+/// own text, on the plugin in the row that has it. Then it is prepared and any silence after preparing waited out;
+/// still silent, it is unmeasurable: most often a licensed plugin that is not signed in.
+pub fn open(
+    helper: &Path,
+    plugin: &str,
+    sets: &BTreeMap<String, String>,
+    setup: &Setup,
+) -> Result<Series<Box<dyn Processor + Send>>, Problem> {
+    let mut plugins: Vec<Option<Plugin>> = Vec::new();
+    let mut chain: Vec<Box<dyn Processor + Send>> = Vec::new();
+    for one in plugin.split(" + ").map(str::trim) {
+        match one.strip_prefix("hw:") {
+            Some(interface) => {
+                chain.push(Box::new(hardware(interface)?));
+                plugins.push(None);
+            }
+            None => plugins.push(Some(Plugin::load(helper, one, setup.rate, setup.block)?)),
+        }
     }
-    loaded.prepare(setup.rate, setup.block, 2, setup.realtime)?;
-    if loaded.warm_up()?.is_none() {
+    for (name, text) in sets {
+        if !plugins.iter_mut().flatten().any(|p| p.set_text(name, text).is_ok()) {
+            return Err(Problem::usage(format!(
+                "no plugin in {plugin} has a parameter {name} that takes {text}"
+            )));
+        }
+    }
+    // Back into the order they were written, plugins and interfaces alike.
+    let mut interfaces = chain.into_iter();
+    let mut chain = Series(Vec::new());
+    for slot in plugins {
+        chain.0.push(match slot {
+            Some(p) => Box::new(p) as Box<dyn Processor + Send>,
+            None => interfaces.next().expect("one interface for each gap"),
+        });
+    }
+    Processor::prepare(&mut chain, setup.rate, setup.block, 2, setup.realtime)?;
+    if chain.warm_up()?.is_none() {
         return Err(Problem {
             code: UNMEASURED,
             kind: "silent",
             message: format!("{plugin} stays silent: is it signed in, bypassed, or an instrument?"),
         });
     }
-    Ok(loaded)
+    Ok(chain)
+}
+
+/// An audio interface as `Name`, or `Name:out=3,4:in=3,4` to choose its channels, counted from 1.
+fn hardware(spec: &str) -> Result<dyno_hardware::Hardware<dyno_hardware::Interface>, Problem> {
+    let mut parts = spec.split(':');
+    let name = parts.next().unwrap_or_default();
+    let (mut outputs, mut inputs) = ([0, 1], [0, 1]);
+    for part in parts {
+        let (which, list) = part
+            .split_once('=')
+            .ok_or_else(|| Problem::usage(format!("{part}: write out=1,2 or in=1,2")))?;
+        let pair: Vec<usize> = list.split(',').filter_map(|c| c.trim().parse::<usize>().ok()).collect();
+        let [a, b] = pair[..] else {
+            return Err(Problem::usage(format!("{part}: two channels, as 1,2")));
+        };
+        let chosen = [a.saturating_sub(1), b.saturating_sub(1)];
+        match which {
+            "out" => outputs = chosen,
+            "in" => inputs = chosen,
+            _ => return Err(Problem::usage(format!("{part}: write out=1,2 or in=1,2"))),
+        }
+    }
+    let unmeasured = |message: String| Problem {
+        code: UNMEASURED,
+        kind: "hardware",
+        message,
+    };
+    let interface = dyno_hardware::Interface::open(name, outputs, inputs).map_err(unmeasured)?;
+    dyno_hardware::Hardware::new(interface).map_err(unmeasured)
+}
+
+/// What to call plugins in a row: each by its own name.
+pub fn chain_name(plugin: &str) -> String {
+    plugin
+        .split(" + ")
+        .map(|p| short_name(p.trim()))
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 /// A request from a kind's name and settings, given as JSON or as a spec's table.
@@ -49,7 +118,7 @@ pub fn request(kind: &str, settings: Value) -> Result<Request, Problem> {
     serde_json::from_value(Value::Object(object)).map_err(|e| Problem::usage(format!("{kind}: {e}")))
 }
 
-/// Measures one plugin, and the reference beside it when there is one.
+/// Measures one plugin, and the reference beside it when there is one, telling `setup.stage` each stage as it starts.
 pub fn one(
     helper: &Path,
     plugin: &str,
@@ -59,14 +128,35 @@ pub fn one(
     limits: &Limits,
     setup: &Setup,
 ) -> Result<Measured, Problem> {
+    let stage = setup.stage;
+    stage(&format!("loading {}", chain_name(plugin)));
     let mut loaded = open(helper, plugin, sets, setup)?;
-    let measured = measure(&mut loaded, &short_name(plugin), request, setup.rate, limits)?;
+    if let Request::Null(null) = request
+        && null.against == Against::Reference
+    {
+        let reference = reference.ok_or_else(|| Problem::usage("a null against the reference needs --ref"))?;
+        stage(&format!("loading {}", chain_name(reference)));
+        let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
+        stage("taking one from the other");
+        return Ok(null_pair(
+            &mut loaded,
+            &chain_name(plugin),
+            &mut theirs,
+            &chain_name(reference),
+            null,
+            setup.rate,
+            limits,
+        )?);
+    }
+    stage(&format!("measuring {}", chain_name(plugin)));
+    let measured = measure(&mut loaded, &chain_name(plugin), request, setup.rate, limits)?;
     Ok(match reference {
         Some(reference) => {
+            stage(&format!("loading and measuring {}", chain_name(reference)));
             let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
             compare(
                 measured,
-                &measure(&mut theirs, &short_name(reference), request, setup.rate, limits)?,
+                &measure(&mut theirs, &chain_name(reference), request, setup.rate, limits)?,
             )
         }
         None => measured,
@@ -88,6 +178,8 @@ pub fn finish(mut report: Report, out: Option<PathBuf>) -> Result<Found, Problem
     let mut text = vec![format!("{}: {}", verdict_word(report.verdict), report.summary)];
     for entry in &report.measurements {
         text.push(format!("  {} ({})", entry.name, verdict_word(entry.measured.verdict)));
+        text.extend(entry.measured.findings.iter().map(|f| format!("    {}", f.text)));
+        text.push(String::new());
         let mut metrics: Vec<_> = entry.measured.metrics.iter().collect();
         metrics.sort_by_key(|m| m.verdict != Verdict::Fail);
         for m in metrics {
@@ -159,6 +251,7 @@ pub fn run(helper: &Path, spec_path: &Path, only: &[String], out: Option<PathBuf
         rate: spec.rate,
         block: spec.block,
         realtime: false,
+        stage: &|_| {},
     };
 
     let mut results = Vec::new();
@@ -194,7 +287,7 @@ pub fn run(helper: &Path, spec_path: &Path, only: &[String], out: Option<PathBuf
     finish(Report::new(&spec.plugin, spec.reference.as_deref(), results), out)
 }
 
-fn verdict_word(v: Verdict) -> &'static str {
+pub fn verdict_word(v: Verdict) -> &'static str {
     match v {
         Verdict::Fail => "FAIL",
         Verdict::Near => "near",

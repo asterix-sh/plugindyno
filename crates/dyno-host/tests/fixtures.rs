@@ -168,3 +168,57 @@ fn warming_up_a_ready_plugin_is_immediate() {
     let took = gain.warm_up().unwrap().expect("makes sound");
     assert!(took < Duration::from_millis(100), "{took:?}");
 }
+
+#[test]
+fn a_plugin_saying_its_latency_changed_is_an_event() {
+    let helper = find_helper().unwrap();
+    let mut delay = Plugin::load(&helper, &fixture("DynoDelay"), RATE, 512).unwrap();
+    let events = delay.take_events().expect("the events are there to take");
+    delay.prepare(RATE, 512, 2, false).unwrap();
+    let seen: Vec<_> = events.try_iter().collect();
+    assert!(seen.contains(&dyno_host::Event::Latency(64)), "{seen:?}");
+}
+
+#[test]
+fn the_helpers_own_settings_are_not_events() {
+    let helper = find_helper().unwrap();
+    let mut gain = Plugin::load(&helper, &fixture("DynoGain"), RATE, 512).unwrap();
+    let events = gain.take_events().unwrap();
+    gain.set_text("Gain", "-6").unwrap();
+    gain.describe().unwrap();
+    assert!(
+        events
+            .try_iter()
+            .all(|e| !matches!(e, dyno_host::Event::Parameter { .. }))
+    );
+}
+
+#[test]
+fn a_plugin_without_a_window_says_so() {
+    let mut gain = load("DynoGain");
+    match gain.open_editor() {
+        Err(Error::Refused(reason)) => assert!(reason.contains("no window"), "{reason}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn plugins_in_a_row_add_their_latencies_and_their_effects() {
+    use dyno_host::{Processor, Series};
+    let helper = find_helper().unwrap();
+    let mut chain = Series(vec![
+        Box::new(Plugin::load(&helper, &fixture("DynoDelay"), RATE, 512).unwrap()),
+        Box::new(Plugin::load(&helper, &fixture("DynoGain"), RATE, 512).unwrap()),
+        Box::new(Plugin::load(&helper, &fixture("DynoDelay"), RATE, 512).unwrap()),
+    ]);
+    chain.0[1].set_text("Gain", "-6").unwrap();
+    Processor::prepare(&mut chain, RATE, 512, 2, false).unwrap();
+    assert_eq!(chain.latency(), 128);
+
+    let input = noise(2000);
+    let output = Processor::render(&mut chain, &input, None).unwrap();
+    let g = 10f32.powf(-6.0 / 20.0);
+    for (o, i) in output.channel(0)[128..].iter().zip(&input.channel(0)[..2000 - 128]) {
+        assert!((o - i * g).abs() < 1e-6, "{o} is not {i} delayed by 128 at -6 dB");
+    }
+}
