@@ -70,8 +70,12 @@ impl Processor for Plugin {
 }
 
 /// Plugins in a row, each in its own helper, the output of one the input of the next, as a chain in a DAW. Holds
-/// whatever leads to each plugin: a box, or a lock's guard.
-pub struct Series<P: DerefMut<Target = Plugin>>(pub Vec<P>);
+/// whatever leads to each one: a box, or a lock's guard. Anything measurable can be in the row, an audio interface
+/// included.
+pub struct Series<P>(pub Vec<P>)
+where
+    P: DerefMut,
+    P::Target: Processor;
 
 /// `audio` with `channels` channels: extra ones dropped, missing ones repeated from those there are.
 fn fit(audio: Audio, channels: usize) -> Audio {
@@ -84,7 +88,11 @@ fn fit(audio: Audio, channels: usize) -> Audio {
     Audio::from_channels(&each)
 }
 
-impl<P: DerefMut<Target = Plugin>> Processor for Series<P> {
+impl<P> Processor for Series<P>
+where
+    P: DerefMut,
+    P::Target: Processor,
+{
     fn latency(&self) -> i64 {
         self.0.iter().map(|p| p.latency()).sum()
     }
@@ -94,32 +102,32 @@ impl<P: DerefMut<Target = Plugin>> Processor for Series<P> {
     }
 
     fn rate(&self) -> f64 {
-        self.0.first().map_or(48000.0, |p| Plugin::rate(p))
+        self.0.first().map_or(48000.0, |p| p.rate())
     }
 
     fn block(&self) -> usize {
-        self.0.first().map_or(512, |p| Plugin::block(p))
+        self.0.first().map_or(512, |p| p.block())
     }
 
     fn channels(&self) -> usize {
-        self.0.first().map_or(2, |p| Plugin::channels(p))
+        self.0.first().map_or(2, |p| p.channels())
     }
 
     fn realtime(&self) -> bool {
-        self.0.first().is_some_and(|p| Plugin::realtime(p))
+        self.0.first().is_some_and(|p| p.realtime())
     }
 
     fn prepare(&mut self, rate: f64, block: usize, channels: usize, realtime: bool) -> Result<()> {
         self.0
             .iter_mut()
-            .try_for_each(|p| Processor::prepare(&mut **p, rate, block, channels, realtime))
+            .try_for_each(|p| p.prepare(rate, block, channels, realtime))
     }
 
     fn render(&mut self, input: &Audio, block: Option<usize>) -> Result<Audio> {
         let mut audio = input.clone();
         for p in &mut self.0 {
             let wanted = p.input_channels();
-            audio = Plugin::render(p, &fit(audio, wanted), block)?;
+            audio = p.render(&fit(audio, wanted), block)?;
         }
         Ok(audio)
     }
@@ -129,7 +137,7 @@ impl<P: DerefMut<Target = Plugin>> Processor for Series<P> {
         let mut total: Vec<f64> = Vec::new();
         for p in &mut self.0 {
             let wanted = p.input_channels();
-            let (out, times) = Plugin::render_timed(p, &fit(audio, wanted), block)?;
+            let (out, times) = p.render_timed(&fit(audio, wanted), block)?;
             total.resize(total.len().max(times.len()), 0.0);
             total.iter_mut().zip(&times).for_each(|(t, x)| *t += x);
             audio = out;
@@ -138,13 +146,13 @@ impl<P: DerefMut<Target = Plugin>> Processor for Series<P> {
     }
 
     fn reset(&mut self) -> Result<()> {
-        self.0.iter_mut().try_for_each(|p| Plugin::reset(p))
+        self.0.iter_mut().try_for_each(|p| p.reset())
     }
 
     fn warm_up(&mut self) -> Result<Option<Duration>> {
         let mut longest = Duration::ZERO;
         for p in &mut self.0 {
-            match Plugin::warm_up(p)? {
+            match p.warm_up()? {
                 Some(took) => longest = longest.max(took),
                 None => return Ok(None),
             }
