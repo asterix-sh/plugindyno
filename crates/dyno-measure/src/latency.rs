@@ -37,9 +37,11 @@ pub fn default_latency_limits() -> Limits {
         (
             "latency.difference_samples",
             Limit {
-                min: Some(-0.25),
-                max: Some(0.25),
-                why: Some("a default: the latency a plugin reports must be its delay, within a quarter sample".into()),
+                // A plugin reports whole samples, and any filter in it shifts the phase by a fraction of one, so
+                // within half a sample it reported the right number.
+                min: Some(-0.5),
+                max: Some(0.5),
+                why: Some("a default: the latency a plugin reports must be its delay, to the nearest sample".into()),
             },
         ),
         (
