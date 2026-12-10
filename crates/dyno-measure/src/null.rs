@@ -223,9 +223,9 @@ fn worked_out(
 fn unchanged() -> Finding {
     Finding {
         verdict: Verdict::Info,
-        text: "Its output is its input, bit for bit: at these settings it changes nothing. A licensed plugin that is \
-               not signed in, a bypass, or a control at zero does this, and any other measurement at these settings \
-               measures nothing."
+        text: "Its output is its input, bit for bit (once the latency it reports is taken off): at these settings it \
+               changes nothing. A licensed plugin that is not signed in, a bypass, or a control at zero does this, and \
+               any other measurement at these settings measures nothing."
             .into(),
         metric: Some("null.rms_dbfs".into()),
         figure: None,
@@ -233,12 +233,18 @@ fn unchanged() -> Finding {
     }
 }
 
-/// Whether the plugin, as loaded, leaves both pink noise and a 1 kHz tone bit for bit: said first by any other
-/// measurement, whose numbers would then describe nothing. Both, because some plugins rightly pass one untouched: a
-/// pitch corrector has no pitch to correct in noise, and a gate may open fully to it.
+/// Whether the plugin, as loaded, leaves pink noise, a 1 kHz tone and quiet noise bit for bit: said first by any
+/// other measurement, whose numbers would then describe nothing. All three, because some plugins rightly pass one
+/// untouched: a pitch corrector has no pitch to correct in noise, and a gate or expander opens fully to anything
+/// loud, acting only on what is quiet.
 pub fn changes_nothing(plugin: &mut dyn Processor, rate: f64) -> Result<Option<Finding>, Error> {
     let frames = (2.0 * rate) as usize;
-    for input in [pink_noise(-18.0, frames, 1), sine(1000.0, -18.0, frames, rate)] {
+    let probes = [
+        pink_noise(-18.0, frames, 1),
+        sine(1000.0, -18.0, frames, rate),
+        pink_noise(-50.0, frames, 2),
+    ];
+    for input in probes {
         let output = render_aligned(plugin, &input)?;
         if residue(&output, &input, rate).rms_db > SILENT_DB {
             return Ok(None);

@@ -1,7 +1,7 @@
 mod fixture;
 
 use dyno_analysis::{Limits, Verdict};
-use dyno_measure::{Against, Null, Request, measure, null_pair};
+use dyno_measure::{Against, Null, Request, changes_nothing, measure, null_pair};
 use fixture::{RATE, load, verdict};
 
 fn null(name: &str, gain: Option<&str>, against: Against) -> dyno_measure::Measured {
@@ -92,4 +92,73 @@ fn two_plugins_null_against_each_other() {
     .unwrap();
     let (rms, _) = verdict(&pair, "null.rms_dbfs");
     assert!((rms + 24.04).abs() < 0.05, "{rms}");
+}
+
+/// An expander that mutes any 512 samples quieter than -40 dBFS and passes everything louder untouched.
+struct QuietGate;
+
+impl dyno_host::Processor for QuietGate {
+    fn name(&self) -> String {
+        "QuietGate".into()
+    }
+    fn latency(&self) -> i64 {
+        0
+    }
+    fn input_channels(&self) -> usize {
+        2
+    }
+    fn rate(&self) -> f64 {
+        RATE
+    }
+    fn block(&self) -> usize {
+        512
+    }
+    fn channels(&self) -> usize {
+        2
+    }
+    fn realtime(&self) -> bool {
+        false
+    }
+    fn prepare(&mut self, _: f64, _: usize, _: usize, _: bool) -> dyno_host::Result<()> {
+        Ok(())
+    }
+    fn render(&mut self, input: &dyno_host::Audio, _: Option<usize>) -> dyno_host::Result<dyno_host::Audio> {
+        let gated: Vec<Vec<f32>> = (0..input.channels)
+            .map(|c| {
+                input
+                    .channel(c)
+                    .chunks(512)
+                    .flat_map(|block| {
+                        let rms = (block.iter().map(|v| v * v).sum::<f32>() / block.len() as f32).sqrt();
+                        let open = rms >= 0.01;
+                        block.iter().map(move |&v| if open { v } else { 0.0 })
+                    })
+                    .collect()
+            })
+            .collect();
+        Ok(dyno_host::Audio::from_channels(&gated))
+    }
+    fn render_timed(
+        &mut self,
+        input: &dyno_host::Audio,
+        block: Option<usize>,
+    ) -> dyno_host::Result<(dyno_host::Audio, Vec<f64>)> {
+        Ok((self.render(input, block)?, vec![]))
+    }
+    fn reset(&mut self) -> dyno_host::Result<()> {
+        Ok(())
+    }
+    fn warm_up(&mut self) -> dyno_host::Result<Option<std::time::Duration>> {
+        Ok(Some(std::time::Duration::ZERO))
+    }
+}
+
+#[test]
+fn a_gate_that_acts_only_on_quiet_sound_is_not_called_unchanged() {
+    assert!(changes_nothing(&mut QuietGate, RATE).unwrap().is_none());
+    let mut gain = load("DynoGain");
+    assert!(
+        changes_nothing(&mut gain, RATE).unwrap().is_some(),
+        "unity gain changes nothing"
+    );
 }
