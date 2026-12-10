@@ -66,21 +66,21 @@ pub struct Session {
 
 /// What a slot holds: a plugin in its helper, or an audio interface measured as one.
 pub enum Unit {
-    Plugin(Plugin),
+    Plugin(Box<Plugin>),
     Interface(Hardware<Interface>),
 }
 
 impl Unit {
     fn processor(&mut self) -> &mut dyn Processor {
         match self {
-            Unit::Plugin(p) => p,
+            Unit::Plugin(p) => &mut **p,
             Unit::Interface(h) => h,
         }
     }
 
     fn shared(&self) -> &dyn Processor {
         match self {
-            Unit::Plugin(p) => p,
+            Unit::Plugin(p) => &**p,
             Unit::Interface(h) => h,
         }
     }
@@ -156,7 +156,7 @@ pub fn open(plugin: PluginRef) -> Result<(Session, Receiver<Event>), String> {
         plugin,
         parameters,
         latency: info.latency,
-        handle: Arc::new(Mutex::new(Unit::Plugin(loaded))),
+        handle: Arc::new(Mutex::new(Unit::Plugin(Box::new(loaded)))),
     };
     Ok((session, events))
 }
