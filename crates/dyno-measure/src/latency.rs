@@ -4,17 +4,21 @@ use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::white_noise;
 use serde::{Deserialize, Serialize};
 
-use crate::{Measured, Request};
+use crate::{Finding, Measured, Request};
 
 /// White noise put through the plugin prepared at each rate and block size: the delay found by cross-correlation
-/// against the latency it reports, and how far the output at each block size strays from the smallest's.
+/// against the latency it reports, and how far the output at each block size strays from the smallest's. The noise is
+/// heard in `windows` parts, so a delay that moves (a tape's or a radio's wander) is seen moving, and the latency it
+/// reports is judged against the whole of its swing rather than wherever one second of noise happened to land.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Latency {
     pub blocks: Vec<usize>,
     pub rates: Vec<f64>,
-    /// Seconds of noise.
+    /// Seconds of noise: long enough to hear a slow wander through more than one swing.
     pub seconds: f64,
+    /// How many equal parts the noise is heard in.
+    pub windows: usize,
     /// Its level in dBFS RMS.
     pub level_db: f64,
 }
@@ -24,7 +28,8 @@ impl Default for Latency {
         Self {
             blocks: vec![32, 512, 1000],
             rates: vec![44100.0, 48000.0, 96000.0],
-            seconds: 1.0,
+            seconds: 4.0,
+            windows: 8,
             level_db: -20.0,
         }
     }
@@ -88,10 +93,13 @@ fn missed_by(starts: f64, peaks: f64, reported: f64) -> f64 {
 struct Run {
     rate: f64,
     block: usize,
-    /// Where the output peaks against the input.
+    /// Where the output peaks against the input, on average over the windows.
     measured: Option<f64>,
-    /// Where it starts to follow the input.
-    starts: Option<f64>,
+    /// The span the delay keeps to over every window: the earliest the output starts to follow the input, and the
+    /// latest it peaks. A still delay's span is from where it starts to where it peaks.
+    span: Option<(f64, f64)>,
+    /// How far the peak moves from window to window.
+    moves: f64,
     reported: i64,
     output: Vec<f32>,
 }
@@ -116,7 +124,7 @@ pub fn measure(
 
     let worst = runs
         .iter()
-        .filter_map(|r| Some((r, missed_by(r.starts?, r.measured?, r.reported as f64))))
+        .filter_map(|r| Some((r, missed_by(r.span?.0, r.span?.1, r.reported as f64))))
         .fold(None, |best: Option<(&Run, f64)>, x| match best {
             Some(b) if b.1.abs() >= x.1.abs() => Some(b),
             _ => Some(x),
@@ -135,15 +143,15 @@ pub fn measure(
         "Measured latency",
         at.measured.unwrap_or_default() / at.rate * 1000.0,
         "ms",
-        &format!("where the output peaks against the input, found by cross-correlation, {setting}"),
+        &format!("where the output peaks against the input, found by cross-correlation, on average, {setting}"),
     ));
     metrics.push(
         Metric::new(
             "latency.starts_samples",
             &format!("Output starts at {khz}"),
-            at.starts.unwrap_or_default(),
+            at.span.map_or(0.0, |s| s.0),
             "samples",
-            &format!("the first sample of the output that follows the input, {setting}"),
+            &format!("the first sample of the output that follows the input, the earliest of any window, {setting}"),
         )
         .at(at.block as f64),
     );
@@ -153,10 +161,28 @@ pub fn measure(
             &format!("Measured latency at {khz}"),
             at.measured.unwrap_or_default(),
             "samples",
-            &format!("where the output peaks against the input, found by cross-correlation, {setting}"),
+            &format!("where the output peaks against the input, found by cross-correlation, on average, {setting}"),
         )
         .at(at.block as f64),
     );
+    let (moving, moves) = runs
+        .iter()
+        .map(|r| (r, r.moves))
+        .fold((at, 0.0), |best, x| if x.1 > best.1 { x } else { best });
+    metrics.push(Metric::new(
+        "latency.moves_samples",
+        "Delay moves by",
+        moves,
+        "samples",
+        &format!(
+            "how far where the output peaks moves over {} parts of {} s of noise, at {} Hz in blocks of {}: 0 for a \
+             still delay",
+            latency.windows.max(1),
+            latency.seconds,
+            moving.rate,
+            moving.block
+        ),
+    ));
     metrics.push(
         Metric::new(
             "latency.reported_samples",
@@ -173,8 +199,9 @@ pub fn measure(
             "Reported latency misses by",
             difference,
             "samples",
-            "how far the latency reported falls outside the span from where the output starts to where it peaks, \
-             signed as measured less reported, at the setting where it misses most",
+            "how far the latency reported falls outside the span from where the output starts to where it peaks (for \
+             a delay that moves, the whole of its swing), signed as measured less reported, at the setting where it \
+             misses most",
         )
         .at(at.block as f64)
         .judged(limit("latency.difference_samples")),
@@ -253,8 +280,33 @@ pub fn measure(
         figures.push(figure);
     }
 
-    Ok(Measured::new(name, request, rate, metrics, figures))
+    let mut measured = Measured::new(name, request, rate, metrics, figures);
+    if moves >= MOVES {
+        let span = moving.span.unwrap_or_default();
+        measured.findings.insert(
+            0,
+            Finding {
+                verdict: Verdict::Info,
+                text: format!(
+                    "The delay moves: where the output peaks swings by {moves:.1} samples over {} s of noise at {} \
+                     kHz, between {:.0} and {:.0}, so the latency reported is judged against all of that span; a \
+                     host can only line up one point in it.",
+                    latency.seconds,
+                    moving.rate / 1000.0,
+                    span.0,
+                    span.1
+                ),
+                metric: Some("latency.moves_samples".into()),
+                figure: None,
+                at: None,
+            },
+        );
+    }
+    Ok(measured)
 }
+
+/// A delay whose peak moves more than this from window to window moves, and says so.
+const MOVES: f64 = 1.0;
 
 fn rates(latency: &Latency) -> Vec<f64> {
     let mut rates = latency.rates.clone();
@@ -278,15 +330,34 @@ fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Err
         let mut padded = noise.clone();
         padded.resize(noise.len() + longest, 0.0);
 
+        let part = noise.len() / latency.windows.max(1);
+
         for &block in &blocks {
             prepare_as(plugin, rate, block, realtime)?;
             let output = plugin.render(&Audio::repeated(&padded, channels), None)?;
             let output = output.channel(0).to_vec();
+            // Each part of the noise against the output from where it starts, a second longer to hold its delay.
+            // What the parts on either side put into that stretch does not follow this part, so it reads as noise.
+            let (mut starts, mut peaks) = (Vec::new(), Vec::new());
+            for from in (0..latency.windows.max(1)).map(|w| w * part) {
+                let heard = &noise[from..from + part];
+                let back = &output[from..(from + part + longest).min(output.len())];
+                starts.extend(onset(heard, back, longest));
+                peaks.extend(delay(heard, back, longest));
+            }
+            let all = || starts.iter().chain(&peaks).copied();
+            let (earliest, latest) = (
+                all().fold(f64::INFINITY, f64::min),
+                all().fold(f64::NEG_INFINITY, f64::max),
+            );
+            let moves = peaks.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - peaks.iter().copied().fold(f64::INFINITY, f64::min);
             runs.push(Run {
                 rate,
                 block,
-                measured: delay(&noise, &output, longest),
-                starts: onset(&noise, &output, longest),
+                measured: (!peaks.is_empty()).then(|| peaks.iter().sum::<f64>() / peaks.len() as f64),
+                span: earliest.is_finite().then_some((earliest, latest)),
+                moves: if moves.is_finite() { moves } else { 0.0 },
                 reported: plugin.latency(),
                 output,
             });
