@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use dyno_analysis::Limits;
-use dyno_host::{Event, Listed, Parameter, Plugin, find_helper};
+use dyno_host::{Event, Listed, Parameter, Plugin, Series, find_helper};
 use dyno_measure::{Against, Measured, Request, compare, measure, null_pair, short_name};
 
 pub const RATE: f64 = 48000.0;
@@ -98,20 +98,36 @@ pub fn set(session: &Session, index: usize, value: f32) -> Result<(f32, String),
     Ok((set.value, set.text))
 }
 
-/// Measures A, and B beside it when there is one; a null against the reference takes A from B. Run in the
-/// background.
-pub fn run(a: &Session, b: Option<&Session>, request: &Request) -> Result<Measured, String> {
+/// Each chain's plugins locked in order, as one series.
+fn series(chain: &[Session]) -> Result<Series<MutexGuard<'_, Plugin>>, String> {
+    chain
+        .iter()
+        .map(|s| s.handle.lock().map_err(|_| "a plugin's helper was lost".to_string()))
+        .collect::<Result<_, _>>()
+        .map(Series)
+}
+
+fn names(chain: &[Session]) -> String {
+    chain
+        .iter()
+        .map(|s| s.plugin.name.as_str())
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// Measures A's plugins in a row, and B's beside them when there are any; a null against the reference takes A
+/// from B. Run in the background.
+pub fn run(a: &[Session], b: Option<&[Session]>, request: &Request) -> Result<Measured, String> {
     if let Request::Null(null) = request
         && null.against == Against::Reference
     {
         let b = b.ok_or("choose a plugin for B to null A against")?;
-        let mut first = a.handle.lock().map_err(|_| "the plugin's helper was lost")?;
-        let mut second = b.handle.lock().map_err(|_| "the plugin's helper was lost")?;
+        let (mut first, mut second) = (series(a)?, series(b)?);
         return null_pair(
             &mut first,
-            &a.plugin.name,
+            &names(a),
             &mut second,
-            &b.plugin.name,
+            &names(b),
             null,
             RATE,
             &Limits::new(),
@@ -119,9 +135,8 @@ pub fn run(a: &Session, b: Option<&Session>, request: &Request) -> Result<Measur
         .map_err(|e| e.to_string());
     }
 
-    let one = |s: &Session| -> Result<Measured, String> {
-        let mut plugin = s.handle.lock().map_err(|_| "the plugin's helper was lost")?;
-        measure(&mut plugin, &s.plugin.name, request, RATE, &Limits::new()).map_err(|e| e.to_string())
+    let one = |chain: &[Session]| -> Result<Measured, String> {
+        measure(&mut series(chain)?, &names(chain), request, RATE, &Limits::new()).map_err(|e| e.to_string())
     };
     let measured = one(a)?;
     Ok(match b {

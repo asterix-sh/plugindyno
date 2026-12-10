@@ -29,6 +29,7 @@ gpui_kit_assets::icon_assets!(
         Copy,
         Layers,
         SlidersHorizontal,
+        Power,
         PanelRight,
         PanelLeft,
         Settings,

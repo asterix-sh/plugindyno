@@ -119,27 +119,92 @@ impl Tool {
     }
 }
 
-enum Chain {
-    Empty,
+enum SlotState {
     Loading(PluginRef),
     Ready(Box<Session>),
     Failed(PluginRef, String),
 }
 
-impl Chain {
-    fn session(&self) -> Option<&Session> {
-        match self {
-            Chain::Ready(s) => Some(s),
-            _ => None,
+/// A plugin in a chain, in its own helper.
+struct Slot {
+    id: u64,
+    state: SlotState,
+    bypassed: bool,
+}
+
+impl Slot {
+    fn plugin(&self) -> &PluginRef {
+        match &self.state {
+            SlotState::Loading(p) | SlotState::Failed(p, _) => p,
+            SlotState::Ready(s) => &s.plugin,
         }
     }
 
-    fn plugin(&self) -> Option<&PluginRef> {
-        match self {
-            Chain::Empty => None,
-            Chain::Loading(p) | Chain::Failed(p, _) => Some(p),
-            Chain::Ready(s) => Some(&s.plugin),
+    fn session(&self) -> Option<&Session> {
+        match &self.state {
+            SlotState::Ready(s) => Some(s),
+            _ => None,
         }
+    }
+}
+
+/// Plugins in a row, as in a DAW: A is measured, B is the reference.
+#[derive(Default)]
+struct Chain {
+    slots: Vec<Slot>,
+}
+
+impl Chain {
+    /// The plugins that are not bypassed, when every one of them is loaded.
+    fn active(&self) -> Option<Vec<Session>> {
+        let on: Vec<&Slot> = self.slots.iter().filter(|s| !s.bypassed).collect();
+        if on.is_empty() {
+            return None;
+        }
+        on.iter().map(|s| s.session().cloned()).collect()
+    }
+
+    /// The first plugin not bypassed that is still loading or failed to.
+    fn waiting(&self) -> Option<&Slot> {
+        self.slots
+            .iter()
+            .filter(|s| !s.bypassed)
+            .find(|s| s.session().is_none())
+    }
+
+    fn names(&self) -> Option<String> {
+        let names: Vec<&str> = self
+            .slots
+            .iter()
+            .filter(|s| !s.bypassed)
+            .map(|s| s.plugin().name.as_str())
+            .collect();
+        (!names.is_empty()).then(|| names.join(" + "))
+    }
+
+    /// How `dyno` is told to load the chain, quoted when it is several plugins.
+    fn command_name(&self) -> Option<String> {
+        let names: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|s| !s.bypassed)
+            .map(|s| s.plugin().command_name())
+            .collect();
+        match names.len() {
+            0 => None,
+            1 => names.into_iter().next(),
+            _ => Some(format!("'{}'", names.join(" + "))),
+        }
+    }
+
+    fn ids(&self) -> Option<String> {
+        let ids: Vec<&str> = self
+            .slots
+            .iter()
+            .filter(|s| !s.bypassed)
+            .map(|s| s.plugin().id.as_str())
+            .collect();
+        (!ids.is_empty()).then(|| ids.join(" + "))
     }
 }
 
@@ -164,6 +229,9 @@ pub struct Workbench {
     figure: usize,
     side_tab: usize,
     chains: [Chain; 2],
+    /// The next slot's id, and the slot whose parameters are shown.
+    next_slot: u64,
+    selected: Option<u64>,
     results: HashMap<&'static str, State>,
     /// Measurements asked for again while they ran: run once more when they finish.
     again: HashSet<&'static str>,
@@ -196,7 +264,9 @@ impl Workbench {
             tab: HashMap::new(),
             figure: 0,
             side_tab: 0,
-            chains: [Chain::Empty, Chain::Empty],
+            chains: [Chain::default(), Chain::default()],
+            next_slot: 0,
+            selected: None,
             results: HashMap::new(),
             again: HashSet::new(),
             plot: cx.new(|_| PlotView::new()),
@@ -224,6 +294,7 @@ impl Workbench {
         if let Some(b) = fixture("DynoComp") {
             this.load(1, b, cx);
         }
+        this.selected = this.chains[0].slots.first().map(|s| s.id);
 
         cx.spawn(async move |this, cx| {
             let library = cx.background_spawn(async move { session::library() }).await;
@@ -238,8 +309,27 @@ impl Workbench {
         this
     }
 
+    fn slot_mut(&mut self, id: u64) -> Option<&mut Slot> {
+        self.chains
+            .iter_mut()
+            .flat_map(|c| c.slots.iter_mut())
+            .find(|s| s.id == id)
+    }
+
+    fn slot(&self, id: u64) -> Option<&Slot> {
+        self.chains.iter().flat_map(|c| c.slots.iter()).find(|s| s.id == id)
+    }
+
+    /// Adds a plugin to the end of a chain, in a helper of its own, and selects it.
     fn load(&mut self, chain: usize, plugin: PluginRef, cx: &mut Context<Self>) {
-        self.chains[chain] = Chain::Loading(plugin.clone());
+        let id = self.next_slot;
+        self.next_slot += 1;
+        self.chains[chain].slots.push(Slot {
+            id,
+            state: SlotState::Loading(plugin.clone()),
+            bypassed: false,
+        });
+        self.selected = Some(id);
         self.results.clear();
         cx.notify();
 
@@ -251,28 +341,28 @@ impl Workbench {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                // A later choice for the same chain wins over this one.
-                if this.chains[chain].plugin() != Some(&plugin) {
-                    return;
-                }
-                this.chains[chain] = match opened {
+                let state = match opened {
                     Ok((session, events)) => {
-                        this.follow(chain, session.plugin.clone(), events, cx);
-                        Chain::Ready(Box::new(session))
+                        this.follow(id, events, cx);
+                        SlotState::Ready(Box::new(session))
                     }
-                    Err(e) => Chain::Failed(plugin, e),
+                    Err(e) => SlotState::Failed(plugin, e),
                 };
-                this.results.clear();
-                this.open_current(cx);
+                // Gone already if it was removed while it loaded.
+                if let Some(slot) = this.slot_mut(id) {
+                    slot.state = state;
+                    this.results.clear();
+                    this.open_current(cx);
+                }
             })
             .ok();
         })
         .detach();
     }
 
-    /// Follows what a chain's plugin does by itself, until its helper goes: a parameter moved in its own window,
-    /// or its latency, is taken in and measured again.
-    fn follow(&mut self, chain: usize, plugin: PluginRef, events: Receiver<Event>, cx: &mut Context<Self>) {
+    /// Follows what a plugin does by itself, until its helper goes: a parameter moved in its own window, or its
+    /// latency, is taken in and measured again.
+    fn follow(&mut self, id: u64, events: Receiver<Event>, cx: &mut Context<Self>) {
         let events = Arc::new(Mutex::new(events));
         cx.spawn(async move |this, cx| {
             loop {
@@ -282,12 +372,9 @@ impl Workbench {
                     .await;
                 let Ok(event) = received else { return };
                 let still = this.update(cx, |this, cx| {
-                    let Chain::Ready(session) = &mut this.chains[chain] else {
+                    let Some(SlotState::Ready(session)) = this.slot_mut(id).map(|s| &mut s.state) else {
                         return false;
                     };
-                    if session.plugin != plugin {
-                        return false;
-                    }
                     match event {
                         Event::Parameter { index, value, text } => {
                             if let Some(p) = session.parameters.get_mut(index) {
@@ -308,8 +395,8 @@ impl Workbench {
         .detach();
     }
 
-    fn open_window(&mut self, chain: usize, cx: &mut Context<Self>) {
-        let Some(session) = self.chains[chain].session().cloned() else {
+    fn open_window(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(session) = self.slot(id).and_then(Slot::session).cloned() else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -325,10 +412,22 @@ impl Workbench {
         .detach();
     }
 
-    fn clear(&mut self, chain: usize, cx: &mut Context<Self>) {
-        self.chains[chain] = Chain::Empty;
+    fn remove(&mut self, id: u64, cx: &mut Context<Self>) {
+        for chain in &mut self.chains {
+            chain.slots.retain(|s| s.id != id);
+        }
+        if self.selected == Some(id) {
+            self.selected = self.chains[0].slots.first().map(|s| s.id);
+        }
         self.results.clear();
         self.open_current(cx);
+    }
+
+    fn toggle_bypass(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(slot) = self.slot_mut(id) {
+            slot.bypassed = !slot.bypassed;
+            self.remeasure(cx);
+        }
     }
 
     fn current_request(&self) -> Request {
@@ -354,10 +453,10 @@ impl Workbench {
     }
 
     fn measure(&mut self, request: Request, cx: &mut Context<Self>) {
-        let Some(a) = self.chains[0].session().cloned() else {
+        let Some(a) = self.chains[0].active() else {
             return;
         };
-        let b = self.chains[1].session().cloned();
+        let b = self.chains[1].active();
         let kind = request.title();
         if matches!(self.results.get(kind), Some(State::Running)) {
             self.again.insert(kind);
@@ -368,7 +467,7 @@ impl Workbench {
 
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { session::run(&a, b.as_ref(), &request) })
+                .background_spawn(async move { session::run(&a, b.as_deref(), &request) })
                 .await;
             this.update(cx, |this, cx| {
                 match result {
@@ -410,7 +509,8 @@ impl Workbench {
     }
 
     fn set_parameter(&mut self, index: usize, value: f32, cx: &mut Context<Self>) {
-        let Some(session) = self.chains[0].session().cloned() else {
+        let Some(id) = self.selected else { return };
+        let Some(session) = self.slot(id).and_then(Slot::session).cloned() else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -418,7 +518,8 @@ impl Workbench {
                 .background_spawn(async move { session::set(&session, index, value) })
                 .await;
             this.update(cx, |this, cx| {
-                if let (Ok((value, text)), Chain::Ready(session)) = (set, &mut this.chains[0])
+                if let (Ok((value, text)), Some(SlotState::Ready(session))) =
+                    (set, this.slot_mut(id).map(|s| &mut s.state))
                     && let Some(p) = session.parameters.get_mut(index)
                 {
                     p.value = value;
@@ -458,8 +559,7 @@ impl Workbench {
             }
             _ => String::new(),
         };
-        let name = |chain: &Chain| chain.plugin().map(PluginRef::command_name);
-        match (name(&self.chains[0]), name(&self.chains[1])) {
+        match (self.chains[0].command_name(), self.chains[1].command_name()) {
             (Some(a), Some(b)) => format!("dyno measure {kind} {a} --ref {b}{with} --json"),
             (Some(a), None) => format!("dyno measure {kind} {a}{with} --json"),
             _ => "dyno plugins".into(),
@@ -468,10 +568,11 @@ impl Workbench {
 
     /// Writes everything measured so far as a report folder, as `dyno run` would, and shows it in the Finder.
     fn save_report(&mut self, cx: &mut Context<Self>) {
-        let Some(a) = self.chains[0].plugin().cloned() else {
+        let Some(a) = self.chains[0].ids() else {
             return;
         };
-        let b = self.chains[1].plugin().cloned();
+        let b = self.chains[1].ids();
+        let name = self.chains[0].names().unwrap_or_default();
         let mut done: Vec<(String, Measured)> = Tool::ALL
             .iter()
             .flat_map(|t| t.tabs())
@@ -494,8 +595,8 @@ impl Workbench {
                         .map_or(0, |d| d.as_secs());
                     let dir = std::env::current_dir()?
                         .join("reports")
-                        .join(format!("{}-{seconds}", a.name.replace(' ', "-")));
-                    let mut report = dyno_report::Report::new(&a.id, b.as_ref().map(|b| b.id.as_str()), done);
+                        .join(format!("{}-{seconds}", name.replace(' ', "-")));
+                    let mut report = dyno_report::Report::new(&a, b.as_deref(), done);
                     report.write(&dir)?;
                     let _ = std::process::Command::new("open")
                         .arg("-R")
@@ -544,9 +645,9 @@ impl Workbench {
         );
         let library = CommandGroup::new()
             .label(if chain == 0 {
-                "Measure in A"
+                "Add to A, the plugins measured"
             } else {
-                "Compare with, in B"
+                "Add to B, the reference"
             })
             .items(plugins.iter().map(|p| {
                 CommandItem::new()
@@ -682,43 +783,64 @@ impl Workbench {
                         })
                 });
 
-            let (label, detail) = match chain {
-                Chain::Empty => return item,
-                Chain::Loading(p) => (p.name.clone(), "Loading…".to_string()),
-                Chain::Ready(s) => (s.plugin.name.clone(), s.plugin.format.to_uppercase()),
-                Chain::Failed(p, _) => (p.name.clone(), "Failed".to_string()),
-            };
-            let failed = matches!(chain, Chain::Failed(..));
-            let entity = cx.entity().downgrade();
-            item.children([SidebarMenuItem::new(label).suffix(move |_, cx| {
-                let entity = entity.clone();
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .px_1()
-                            .rounded(px(3.0))
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .text_xs()
-                            .text_color(if failed {
-                                cx.theme().warning
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(detail.clone()),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("remove-{index}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip("Remove")
-                            .on_click(move |_, _, cx| {
-                                let _ = entity.update(cx, |this, cx| this.clear(index, cx));
-                            }),
-                    )
-            })])
+            let selected = self.selected;
+            item.children(chain.slots.iter().map(|slot| {
+                let id = slot.id;
+                let (detail, warn) = match &slot.state {
+                    _ if slot.bypassed => ("Off".to_string(), false),
+                    SlotState::Loading(_) => ("Loading…".to_string(), false),
+                    SlotState::Ready(s) => (s.plugin.format.to_uppercase(), false),
+                    SlotState::Failed(..) => ("Failed".to_string(), true),
+                };
+                let bypassed = slot.bypassed;
+                let (bypass_entity, remove_entity) = (cx.entity().downgrade(), cx.entity().downgrade());
+                SidebarMenuItem::new(slot.plugin().name.clone())
+                    .active(selected == Some(id))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(id);
+                        this.side_tab = 1;
+                        cx.notify();
+                    }))
+                    .suffix(move |_, cx| {
+                        let (bypass_entity, remove_entity) = (bypass_entity.clone(), remove_entity.clone());
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .text_xs()
+                                    .text_color(if warn {
+                                        cx.theme().warning
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .child(detail.clone()),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("bypass-{id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(Lucide::Power))
+                                    .tooltip(if bypassed { "Turn on" } else { "Bypass" })
+                                    .on_click(move |_, _, cx| {
+                                        let _ = bypass_entity.update(cx, |this, cx| this.toggle_bypass(id, cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("remove-{id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .tooltip("Remove")
+                                    .on_click(move |_, _, cx| {
+                                        let _ = remove_entity.update(cx, |this, cx| this.remove(id, cx));
+                                    }),
+                            )
+                    })
+            }))
         }));
 
         let library = match &self.library {
@@ -767,26 +889,47 @@ impl Workbench {
                 }))
             }));
 
-        let body: AnyElement = match &self.chains[0] {
-            Chain::Empty => empty(
+        let a = &self.chains[0];
+        let body: AnyElement = match (a.slots.is_empty(), a.waiting(), a.active()) {
+            (true, _, _) => empty(
                 Icon::new(IconName::Plus),
                 "Choose a plugin to measure".into(),
                 "Search the installed plugins with ⌘K, or the + beside chain A.".into(),
                 cx,
             ),
-            Chain::Loading(p) => empty(
+            (
+                _,
+                Some(Slot {
+                    state: SlotState::Loading(p),
+                    ..
+                }),
+                _,
+            ) => empty(
                 Icon::new(Lucide::Layers),
                 format!("Loading {}…", p.name),
                 p.id.clone(),
                 cx,
             ),
-            Chain::Failed(p, e) => empty(
+            (
+                _,
+                Some(Slot {
+                    state: SlotState::Failed(p, e),
+                    ..
+                }),
+                _,
+            ) => empty(
                 Icon::new(Lucide::CircleAlert),
                 format!("Could not load {}", p.name),
                 e.clone(),
                 cx,
             ),
-            Chain::Ready(_) => match self.results.get(tabs[selected].title()) {
+            (_, _, None) => empty(
+                Icon::new(Lucide::Power),
+                "Every plugin in A is bypassed".into(),
+                "Turn one on to measure.".into(),
+                cx,
+            ),
+            _ => match self.results.get(tabs[selected].title()) {
                 Some(State::Done(_)) => div().size_full().child(self.plot.clone()).into_any_element(),
                 Some(State::Failed(e)) => empty(
                     Icon::new(Lucide::CircleAlert),
@@ -851,13 +994,13 @@ impl Workbench {
                     .children(switch),
             )
             .children(self.chains.iter().enumerate().filter_map(|(index, chain)| {
-                let plugin = chain.plugin()?;
+                let names = chain.names()?;
                 Some(
                     h_flex()
                         .flex_none()
                         .gap_2()
                         .child(div().w(px(14.0)).h(px(2.0)).bg(chain_colour(index, cx)))
-                        .child(format!("{}  {}", if index == 0 { "A" } else { "B" }, plugin.name)),
+                        .child(format!("{}  {names}", if index == 0 { "A" } else { "B" })),
                 )
             }))
             .child(
@@ -873,7 +1016,7 @@ impl Workbench {
         let request = self.current_request();
         let running = matches!(self.results.get(request.title()), Some(State::Running));
         let chips = settings_chips(&request);
-        let ready = self.chains[0].session().is_some();
+        let ready = self.chains[0].active().is_some();
 
         div().px_3().pb_3().child(
             h_flex()
@@ -946,8 +1089,11 @@ impl Workbench {
     }
 
     fn parameter_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(session) = self.chains[0].session() else {
-            return quiet_note("Choose a plugin for A to see its parameters.", cx);
+        let Some(id) = self.selected else {
+            return quiet_note("Choose a plugin to see its parameters.", cx);
+        };
+        let Some(session) = self.slot(id).and_then(Slot::session) else {
+            return quiet_note("Its parameters show once it has loaded.", cx);
         };
         let query = self.filter.read(cx).value().to_lowercase();
         let matching: Vec<(usize, &dyno_host::Parameter)> = session
@@ -984,7 +1130,7 @@ impl Workbench {
                             .small()
                             .icon(Icon::new(Lucide::PanelRight))
                             .label("Open its window")
-                            .on_click(cx.listener(|this, _, _, cx| this.open_window(0, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_window(id, cx))),
                     )
                     .child(Input::new(&self.filter).small().cleanable(true)),
             )
@@ -1068,9 +1214,12 @@ impl Workbench {
             },
             Some(State::Failed(_)) => "Could not measure".to_string(),
         };
-        let latency = self.chains[0]
-            .session()
-            .map(|s| format!("A reports {} samples of latency", s.latency));
+        let latency = self.chains[0].active().map(|a| {
+            format!(
+                "A reports {} samples of latency",
+                a.iter().map(|s| s.latency).sum::<i64>()
+            )
+        });
         let command = self.command();
         StatusBar::new()
             .left(
