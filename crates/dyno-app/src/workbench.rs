@@ -243,6 +243,10 @@ pub struct Workbench {
     drag: Option<Drag>,
     /// Where the last report was saved, or why it was not.
     saved: Option<String>,
+    /// Settings changed from a tab's defaults, by tool and tab.
+    overrides: HashMap<(Tool, usize), serde_json::Map<String, serde_json::Value>>,
+    /// The setting being edited, and its field.
+    editing: Option<(String, Entity<InputState>)>,
 }
 
 impl Workbench {
@@ -275,6 +279,8 @@ impl Workbench {
             filter,
             drag: None,
             saved: None,
+            overrides: HashMap::new(),
+            editing: None,
         };
         this.focus.focus(window, cx);
 
@@ -430,10 +436,62 @@ impl Workbench {
         }
     }
 
+    fn current_tab(&self) -> usize {
+        self.tab
+            .get(&self.tool)
+            .copied()
+            .unwrap_or(0)
+            .min(self.tool.tabs().len() - 1)
+    }
+
+    /// The current tab's measurement, with any settings changed from its defaults.
     fn current_request(&self) -> Request {
-        let mut tabs = self.tool.tabs();
-        let i = self.tab.get(&self.tool).copied().unwrap_or(0).min(tabs.len() - 1);
-        tabs.swap_remove(i)
+        let i = self.current_tab();
+        let request = self.tool.tabs().swap_remove(i);
+        match self.overrides.get(&(self.tool, i)) {
+            Some(changes) => with_changes(&request, changes).unwrap_or(request),
+            None => request,
+        }
+    }
+
+    fn edit_setting(&mut self, key: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let field = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        cx.subscribe(&field, |this, field, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let text = field.read(cx).value().to_string();
+                this.apply_setting(&text, cx);
+            }
+            InputEvent::Blur => {
+                this.editing = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        field.focus_handle(cx).focus(window, cx);
+        self.editing = Some((key, field));
+        cx.notify();
+    }
+
+    /// Takes a setting typed in: a number, a word, or numbers with commas for a list. A value the measurement does not
+    /// take is refused with its reason, and nothing changes.
+    fn apply_setting(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some((key, _)) = self.editing.take() else { return };
+        let value = typed(text);
+        let slot = (self.tool, self.current_tab());
+        let mut changes = self.overrides.get(&slot).cloned().unwrap_or_default();
+        changes.insert(key.clone(), value);
+        let before = self.current_request();
+        match with_changes(&self.tool.tabs().swap_remove(slot.1), &changes) {
+            Some(_) => {
+                self.overrides.insert(slot, changes);
+                self.results.remove(before.title());
+                self.saved = None;
+                self.remeasure(cx);
+            }
+            None => self.saved = Some(format!("{key} does not take {text}")),
+        }
+        cx.notify();
     }
 
     /// Shows what the current tab measured, measuring it first if it has not been.
@@ -1016,6 +1074,19 @@ impl Workbench {
         let request = self.current_request();
         let running = matches!(self.results.get(request.title()), Some(State::Running));
         let chips = settings_chips(&request);
+        let editing = self.editing.as_ref().map(|(key, field)| {
+            h_flex()
+                .gap_2()
+                .px_2()
+                .text_xs()
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(key.replace('_', " ")),
+                )
+                .child(div().w(px(180.0)).child(Input::new(field).small()))
+                .child(div().text_color(cx.theme().muted_foreground).child("Enter to apply"))
+        });
         let ready = self.chains[0].active().is_some();
 
         div().px_3().pb_3().child(
@@ -1026,12 +1097,19 @@ impl Workbench {
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().sidebar)
-                .children(chips.into_iter().enumerate().map(|(i, chip)| {
-                    Button::new(SharedString::from(format!("chip-{i}")))
-                        .ghost()
-                        .small()
-                        .label(chip)
-                }))
+                .children(editing)
+                .when(self.editing.is_none(), |bar| {
+                    bar.children(chips.into_iter().enumerate().map(|(i, (key, label, text))| {
+                        Button::new(SharedString::from(format!("chip-{i}")))
+                            .ghost()
+                            .small()
+                            .label(label)
+                            .tooltip("Change it")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_setting(key.clone(), text.clone(), window, cx)
+                            }))
+                    }))
+                })
                 .child(div().flex_1())
                 .child(
                     div()
@@ -1312,8 +1390,8 @@ fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
     c
 }
 
-/// A request's settings as short chips: "frequency 1000", "low db -30".
-fn settings_chips(request: &Request) -> Vec<String> {
+/// A request's settings as chips: each one's key, its label ("frequency 1000") and its value as text to edit.
+fn settings_chips(request: &Request) -> Vec<(String, String, String)> {
     let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(request) else {
         return vec![];
     };
@@ -1321,14 +1399,61 @@ fn settings_chips(request: &Request) -> Vec<String> {
         .into_iter()
         .filter(|(k, _)| k != "kind")
         .map(|(k, v)| {
-            let value = match v {
-                serde_json::Value::Number(n) => n.as_f64().map_or(n.to_string(), |f| format!("{f}")),
-                serde_json::Value::Array(items) => format!("{} values", items.len()),
-                other => other.to_string().trim_matches('"').to_owned(),
+            let (shown, text) = match &v {
+                serde_json::Value::Number(n) => {
+                    let f = n.as_f64().map_or(n.to_string(), |f| format!("{f}"));
+                    (f.clone(), f)
+                }
+                serde_json::Value::Array(items) => (
+                    format!("{} values", items.len()),
+                    items.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                other => {
+                    let t = other.to_string().trim_matches('"').to_owned();
+                    (t.clone(), t)
+                }
             };
-            format!("{} {value}", k.replace('_', " "))
+            let label = format!("{} {shown}", k.replace('_', " "));
+            (k, label, text)
         })
         .collect()
+}
+
+/// A setting as typed: numbers with commas are a list, a number is a number, true and false are themselves, and
+/// anything else is a word.
+fn typed(text: &str) -> serde_json::Value {
+    let text = text.trim();
+    let number = |t: &str| t.trim().parse::<f64>().ok().map(serde_json::Value::from);
+    if text.contains(',')
+        && let Some(list) = text.split(',').map(number).collect::<Option<Vec<_>>>()
+    {
+        return serde_json::Value::Array(list);
+    }
+    match (number(text), text) {
+        (Some(n), _) => n,
+        (None, "true") => serde_json::Value::Bool(true),
+        (None, "false") => serde_json::Value::Bool(false),
+        _ => serde_json::Value::String(text.to_owned()),
+    }
+}
+
+/// `request` with `changes` laid over its settings, if the measurement takes them.
+fn with_changes(request: &Request, changes: &serde_json::Map<String, serde_json::Value>) -> Option<Request> {
+    let mut fields = match serde_json::to_value(request).ok()? {
+        serde_json::Value::Object(fields) => fields,
+        _ => return None,
+    };
+    for (k, v) in changes {
+        // A list typed with a single value is still a list.
+        let v = match (fields.get(k), v) {
+            (Some(serde_json::Value::Array(_)), serde_json::Value::Number(_)) => {
+                serde_json::Value::Array(vec![v.clone()])
+            }
+            _ => v.clone(),
+        };
+        fields.insert(k.clone(), v);
+    }
+    serde_json::from_value(serde_json::Value::Object(fields)).ok()
 }
 
 fn quiet_note(text: &str, cx: &mut Context<Workbench>) -> AnyElement {
@@ -1502,5 +1627,36 @@ fn value(v: f64, unit: &str) -> String {
         format!("{v:.digits$}")
     } else {
         format!("{v:.digits$} {unit}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_are_typed_as_they_read() {
+        assert_eq!(typed("500"), serde_json::json!(500.0));
+        assert_eq!(typed("-40, -20"), serde_json::json!([-40.0, -20.0]));
+        assert_eq!(typed("left"), serde_json::json!("left"));
+        assert_eq!(typed("true"), serde_json::json!(true));
+    }
+
+    #[test]
+    fn changes_are_taken_only_when_the_measurement_takes_them() {
+        let step = Request::Step(Default::default());
+        let mut changes = serde_json::Map::new();
+        changes.insert("frequency".into(), serde_json::json!(500.0));
+        let changed = with_changes(&step, &changes).expect("a frequency is a number");
+        assert_eq!(serde_json::to_value(&changed).unwrap()["frequency"], 500.0);
+
+        changes.insert("frequency".into(), serde_json::json!("loud"));
+        assert!(with_changes(&step, &changes).is_none());
+
+        let response = Request::Response(Default::default());
+        let mut levels = serde_json::Map::new();
+        levels.insert("levels".into(), serde_json::json!(-6.0));
+        let one = with_changes(&response, &levels).expect("one level is still a list");
+        assert_eq!(serde_json::to_value(&one).unwrap()["levels"], serde_json::json!([-6.0]));
     }
 }
