@@ -447,13 +447,50 @@ juce::AudioProcessorParameter& Host::findParameter (const juce::var& key) const
     fail ("no parameter called " + wanted);
 }
 
+// A parameter's value, 0 to 1, for its own text. Apple's Audio Units without value strings answer getValueForText with
+// the plain number ("48" for 48 samples), not 0 to 1: then the value is found whose own text says that number,
+// assuming its text grows (or shrinks) steadily along its range.
+static float valueForText (juce::AudioProcessorParameter& param, const juce::String& text)
+{
+    const auto value = param.getValueForText (text);
+
+    if (value >= 0.0f && value <= 1.0f)
+        return value;
+
+    const auto wanted = text.getDoubleValue();
+    const auto at = [&param] (float v) { return param.getText (v, 128).getDoubleValue(); };
+    const auto rising = at (1.0f) >= at (0.0f);
+
+    if (wanted < juce::jmin (at (0.0f), at (1.0f)) || wanted > juce::jmax (at (0.0f), at (1.0f)))
+        return value;
+
+    // The values whose text reads `wanted` are a run (an integer's text covers half a step either side of it): its
+    // first value, then its last, and the middle of the two.
+    const auto edge = [&] (bool past)
+    {
+        auto lo = 0.0f, hi = 1.0f;
+
+        for (int step = 0; step < 40; ++step)
+        {
+            const auto middle = 0.5f * (lo + hi);
+            const auto shown = at (middle);
+            const auto below = past ? (rising ? shown <= wanted : shown >= wanted) : (rising ? shown < wanted : shown > wanted);
+            (below ? lo : hi) = middle;
+        }
+
+        return 0.5f * (lo + hi);
+    };
+
+    return 0.5f * (edge (false) + edge (true));
+}
+
 juce::var Host::set (const juce::var& request)
 {
     auto& param = findParameter (request["param"]);
     float value = 0.0f;
 
     if (request.hasProperty ("text"))
-        value = param.getValueForText (request["text"].toString());
+        value = valueForText (param, request["text"].toString());
     else if (request.hasProperty ("value"))
         value = (float) (double) request["value"];
     else
