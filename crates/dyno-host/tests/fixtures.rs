@@ -175,8 +175,16 @@ fn a_plugin_saying_its_latency_changed_is_an_event() {
     let mut delay = Plugin::load(&helper, &fixture("DynoDelay"), RATE, 512).unwrap();
     let events = delay.take_events().expect("the events are there to take");
     delay.prepare(RATE, 512, 2, false).unwrap();
-    let seen: Vec<_> = events.try_iter().collect();
-    assert!(seen.contains(&dyno_host::Event::Latency(64)), "{seen:?}");
+    // The plugin says so through its own message queue, so the event may come a little after prepare answers.
+    let mut seen = Vec::new();
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !seen.contains(&dyno_host::Event::Latency(64)) {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        match events.recv_timeout(left) {
+            Ok(event) => seen.push(event),
+            Err(_) => panic!("no latency event in 5 s: {seen:?}"),
+        }
+    }
 }
 
 #[test]
