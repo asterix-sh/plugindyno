@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn fixture(name: &str) -> String {
-    let artefacts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../build/host/fixtures/{name}_artefacts"));
+    let artefacts =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../build/host/fixtures/{name}_artefacts"));
     ["Release", "RelWithDebInfo", "Debug"]
         .iter()
         .map(|config| artefacts.join(config).join("VST3").join(format!("{name}.vst3")))
@@ -15,8 +16,14 @@ fn fixture(name: &str) -> String {
 }
 
 fn dyno(args: &[&str]) -> (i32, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_dyno")).args(args).output().expect("dyno runs");
-    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = Command::new(env!("CARGO_BIN_EXE_dyno"))
+        .args(args)
+        .output()
+        .expect("dyno runs");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -28,12 +35,24 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn a_fault_exits_one_and_writes_its_report() {
     let out = scratch("fault");
-    let (code, json) = dyno(&["--json", "measure", "step", &fixture("DynoCompFaulty"), "--out", out.to_str().unwrap()]);
+    let (code, json) = dyno(&[
+        "--json",
+        "measure",
+        "step",
+        &fixture("DynoCompFaulty"),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
     assert_eq!(code, 1);
     let report: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(report["schema"], "dyno.report/1");
     assert_eq!(report["verdict"], "fail");
-    for file in ["report.json", "summary.md", "level-step.gain.svg", "level-step.gain.png"] {
+    for file in [
+        "report.json",
+        "summary.md",
+        "level-step.gain.svg",
+        "level-step.gain.png",
+    ] {
         assert!(out.join(file).exists(), "{file}");
     }
 }
@@ -58,7 +77,13 @@ fn a_spec_runs_with_its_own_limits() {
         ),
     )
     .unwrap();
-    let (code, json) = dyno(&["--json", "run", spec.to_str().unwrap(), "--out", out.join("report").to_str().unwrap()]);
+    let (code, json) = dyno(&[
+        "--json",
+        "run",
+        spec.to_str().unwrap(),
+        "--out",
+        out.join("report").to_str().unwrap(),
+    ]);
     assert_eq!(code, 1, "the compressor releases in about 90 ms");
     assert!(json.contains("release.time_ms"));
 }
@@ -71,6 +96,12 @@ fn an_unknown_kind_is_a_usage_error() {
 
 #[test]
 fn a_crash_is_unmeasured() {
-    let (code, _) = dyno(&["measure", "step", &fixture("DynoCrash"), "--out", scratch("crash").to_str().unwrap()]);
+    let (code, _) = dyno(&[
+        "measure",
+        "step",
+        &fixture("DynoCrash"),
+        "--out",
+        scratch("crash").to_str().unwrap(),
+    ]);
     assert_eq!(code, 2);
 }

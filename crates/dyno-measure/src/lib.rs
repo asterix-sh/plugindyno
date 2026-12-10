@@ -2,23 +2,29 @@
 //! gives back a [`Measured`]: its numbers, each judged against a limit, and its figures. The window, the command line
 //! and MCP all go through here, so a measurement is the same wherever it is run.
 
+mod aliasing;
 mod curve;
+mod harmonics;
 mod latency;
 mod null;
+mod scope;
 mod speed;
 mod step;
 mod timing;
+
+pub use aliasing::Aliasing;
+pub use curve::Curve;
+pub use harmonics::Harmonics;
+pub use latency::Latency;
+pub use null::{Against, Noise, Null, null_pair};
+pub use scope::{Scope, Signal};
+pub use speed::Speed;
+pub use timing::Timing;
 
 use dyno_analysis::{Limits, Metric, Verdict};
 use dyno_host::{Audio, Error, Plugin};
 use dyno_plot::{Figure, Role};
 use serde::{Deserialize, Serialize};
-
-pub use curve::Curve;
-pub use latency::Latency;
-pub use null::{Against, Noise, Null, null_pair};
-pub use speed::Speed;
-pub use timing::Timing;
 
 /// What to measure, and with what signal. Each kind's settings have defaults, so `{"kind": "step"}` is enough.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,6 +43,12 @@ pub enum Request {
     Null(Null),
     /// How long the plugin takes over each block, against how long the block lasts.
     Speed(Speed),
+    /// A tone's harmonics, THD across frequency and level, and the harmonics' own responses.
+    Harmonics(Harmonics),
+    /// Harmonics folded back past the Nyquist frequency, over level and frequency.
+    Aliasing(Aliasing),
+    /// The signal in and out as waves, and the transfer curve.
+    Scope(Scope),
 }
 
 impl Request {
@@ -48,6 +60,9 @@ impl Request {
             Request::Latency(_) => "latency",
             Request::Null(_) => "null",
             Request::Speed(_) => "speed",
+            Request::Harmonics(_) => "harmonics",
+            Request::Aliasing(_) => "aliasing",
+            Request::Scope(_) => "scope",
         }
     }
 
@@ -59,6 +74,9 @@ impl Request {
             Request::Latency(_) => "Latency",
             Request::Null(_) => "Null",
             Request::Speed(_) => "Speed",
+            Request::Harmonics(_) => "Harmonics",
+            Request::Aliasing(_) => "Aliasing",
+            Request::Scope(_) => "Scope",
         }
     }
 }
@@ -146,6 +164,9 @@ pub fn measure(
         Request::Latency(settings) => latency::measure(plugin, name, request, settings, rate, limits),
         Request::Null(settings) => null::measure(plugin, name, request, settings, rate, limits),
         Request::Speed(settings) => speed::measure(plugin, name, request, settings, rate, limits),
+        Request::Harmonics(settings) => harmonics::measure(plugin, name, request, settings, rate, limits),
+        Request::Aliasing(settings) => aliasing::measure(plugin, name, request, settings, rate, limits),
+        Request::Scope(settings) => scope::measure(plugin, name, request, settings, rate, limits),
     }
 }
 
