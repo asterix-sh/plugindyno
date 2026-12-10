@@ -27,10 +27,20 @@ fn unity_gain_nulls_against_dry() {
 #[test]
 fn a_plugin_that_changes_nothing_says_so_first() {
     let a = null("DynoGain", None, Against::Dry);
-    assert!(a.findings[0].text.starts_with("Its output is its input, bit for bit"), "{:?}", a.findings);
+    assert!(
+        a.findings[0].text.starts_with("Its output is its input, bit for bit"),
+        "{:?}",
+        a.findings
+    );
 
     let b = null("DynoGain", Some("-6"), Against::Dry);
-    assert!(b.findings.iter().all(|f| !f.text.starts_with("Its output is its input")), "{:?}", b.findings);
+    assert!(
+        b.findings
+            .iter()
+            .all(|f| !f.text.starts_with("Its output is its input")),
+        "{:?}",
+        b.findings
+    );
 }
 
 #[test]

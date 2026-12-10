@@ -97,10 +97,7 @@ pub fn measure(
     // Bit for bit the input: whatever else is measured at these settings measures nothing, and that must be said
     // first, not left for a reader to notice from a -200 dB.
     if null.against == Against::Dry && r.rms_db <= SILENT_DB {
-        measured.findings.insert(
-            0,
-            unchanged(),
-        );
+        measured.findings.insert(0, unchanged());
     }
     Ok(measured)
 }
@@ -249,4 +246,3 @@ pub fn changes_nothing(plugin: &mut dyn Processor, rate: f64) -> Result<Option<F
     }
     Ok(Some(unchanged()))
 }
-

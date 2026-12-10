@@ -37,7 +37,10 @@ pub fn measure(
         .find(|m| m.id == "release.settle_ms")
         .map(|m| m.value / 1000.0)
         .unwrap_or(0.0);
-    let view = ((a.up - 0.1).max(0.0), (a.down + (settled_after * 1.15).max(0.45)).min(end));
+    let view = (
+        (a.up - 0.1).max(0.0),
+        (a.down + (settled_after * 1.15).max(0.45)).min(end),
+    );
     // The scale holds the whole curve: a plugin with make-up gain sits above 0 dB before and after the step.
     let lowest = a.envelope.iter().copied().filter(|v| v.is_finite()).fold(0.0, f64::min);
     let highest = a.envelope.iter().copied().filter(|v| v.is_finite()).fold(0.0, f64::max);

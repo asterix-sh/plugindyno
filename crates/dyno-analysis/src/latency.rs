@@ -41,7 +41,11 @@ pub fn onset(input: &[f32], output: &[f32], longest: usize) -> Option<f64> {
     let (x, y) = (forward(&widen(input), n), forward(&widen(output), n));
     // A small floor under the input's power keeps the few bins where white noise is nearly silent from blowing up.
     let mean = x.iter().map(|c| c.norm_sqr()).sum::<f64>() / x.len() as f64;
-    let mut h: Vec<_> = x.iter().zip(&y).map(|(x, y)| y * x.conj() / (x.norm_sqr() + 1e-3 * mean)).collect();
+    let mut h: Vec<_> = x
+        .iter()
+        .zip(&y)
+        .map(|(x, y)| y * x.conj() / (x.norm_sqr() + 1e-3 * mean))
+        .collect();
     let inverse = RealFftPlanner::<f64>::new().plan_fft_inverse(n);
     let mut response = inverse.make_output_vec();
     inverse.process(&mut h, &mut response).expect("lengths match the plan");
@@ -107,7 +111,11 @@ mod tests {
             }
         }
         assert!(onset(&x, &steep, 4800).unwrap() <= 1.0);
-        let hissy: Vec<f32> = delayed(&x, 48).iter().zip(white_noise(-30.0, x.len(), 9)).map(|(a, b)| a + b).collect();
+        let hissy: Vec<f32> = delayed(&x, 48)
+            .iter()
+            .zip(white_noise(-30.0, x.len(), 9))
+            .map(|(a, b)| a + b)
+            .collect();
         assert_eq!(onset(&x, &hissy, 4800), Some(48.0));
     }
 

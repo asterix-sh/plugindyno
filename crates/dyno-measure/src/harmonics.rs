@@ -367,10 +367,23 @@ mod tests {
     #[test]
     fn a_harmonic_louder_than_the_tone_is_said_to_move_the_pitch() {
         let up_an_octave = moves_pitch(&[80.1, -16.0, -40.0], 80.0).expect("said");
-        assert!(up_an_octave.text.starts_with("Its strongest tone is the second harmonic"), "{}", up_an_octave.text);
+        assert!(
+            up_an_octave
+                .text
+                .starts_with("Its strongest tone is the second harmonic"),
+            "{}",
+            up_an_octave.text
+        );
         assert_eq!(up_an_octave.metric.as_deref(), Some("tone.h2_dbc"));
-        assert!(moves_pitch(&[-55.7, -74.2, -76.9], -55.0).is_none(), "ordinary distortion says nothing");
+        assert!(
+            moves_pitch(&[-55.7, -74.2, -76.9], -55.0).is_none(),
+            "ordinary distortion says nothing"
+        );
         let corrected = moves_pitch(&[-116.2, -124.9], 18.9).expect("said");
-        assert!(corrected.text.starts_with("The tone put in is mostly gone"), "{}", corrected.text);
+        assert!(
+            corrected.text.starts_with("The tone put in is mostly gone"),
+            "{}",
+            corrected.text
+        );
     }
 }
