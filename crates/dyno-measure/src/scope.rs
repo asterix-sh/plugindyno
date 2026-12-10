@@ -4,7 +4,7 @@ use dyno_plot::{Axis, Figure, Mark, Role, Trace};
 use dyno_signal::{Shape, burst, wave, white_noise};
 use serde::{Deserialize, Serialize};
 
-use crate::{Measured, Request, render_aligned};
+use crate::{Measured, Request, render_aligned_stereo};
 
 /// Seconds the signal plays before the cycles shown, for the plugin to settle.
 const SETTLE: f64 = 0.25;
@@ -24,6 +24,46 @@ pub enum Signal {
     Noise,
 }
 
+/// Which of the plugin's inputs the signal goes into; the other gets silence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Feed {
+    Both,
+    Left,
+    Right,
+}
+
+/// Which of the output is shown and measured: a side, or their sum (mid) or difference (side), each halved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum View {
+    Left,
+    Right,
+    Mid,
+    Side,
+}
+
+impl View {
+    fn of(self, left: &[f32], right: &[f32]) -> Vec<f32> {
+        let pair = left.iter().zip(right);
+        match self {
+            View::Left => left.to_vec(),
+            View::Right => right.to_vec(),
+            View::Mid => pair.map(|(l, r)| (l + r) / 2.0).collect(),
+            View::Side => pair.map(|(l, r)| (l - r) / 2.0).collect(),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            View::Left => "left",
+            View::Right => "right",
+            View::Mid => "mid",
+            View::Side => "side",
+        }
+    }
+}
+
 /// The signal in and out as waves, and the plugin's transfer curve.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -33,6 +73,8 @@ pub struct Scope {
     pub db: f64,
     /// Periods shown, after the settling.
     pub cycles: f64,
+    pub feed: Feed,
+    pub view: View,
 }
 
 impl Default for Scope {
@@ -42,6 +84,8 @@ impl Default for Scope {
             frequency: 100.0,
             db: -6.0,
             cycles: 4.0,
+            feed: Feed::Both,
+            view: View::Left,
         }
     }
 }
@@ -79,9 +123,17 @@ pub fn measure(
 ) -> Result<Measured, Error> {
     let shown = ((s.cycles * rate / s.frequency).round() as usize).max(2);
     let settle = (SETTLE * rate) as usize;
-    let input = signal(s, settle + shown, rate);
-    let output = render_aligned(plugin, &input)?;
-    let (input, output) = (&input[settle..], &output[settle..]);
+    let wave = signal(s, settle + shown, rate);
+    let silence = vec![0.0; wave.len()];
+    let (left, right) = match s.feed {
+        Feed::Both => (&wave, &wave),
+        Feed::Left => (&wave, &silence),
+        Feed::Right => (&silence, &wave),
+    };
+    let (out_left, out_right) = render_aligned_stereo(plugin, left, right)?;
+    let input = s.view.of(&left[settle..], &right[settle..]);
+    let output = s.view.of(&out_left[settle..], &out_right[settle..]);
+    let (input, output) = (&input[..], &output[..]);
 
     let periodic = !matches!(s.signal, Signal::Noise | Signal::Burst);
     let metrics = analyse_scope(input, output, periodic.then_some(s.frequency), rate, limits);
@@ -91,7 +143,7 @@ pub fn measure(
     let top = (peak * 1.1).max(1e-3);
     let mut waves = Figure {
         id: "waves".into(),
-        title: "Waves".into(),
+        title: format!("Waves, {}", s.view.name()),
         x: Axis::linear("Time", "ms", 0.0, times.last().copied().unwrap_or(1.0)),
         y: Axis::linear("Level", "", -top, top),
         traces: vec![

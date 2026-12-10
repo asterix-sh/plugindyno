@@ -21,7 +21,7 @@ pub use harmonics::Harmonics;
 pub use latency::Latency;
 pub use null::{Against, Noise, Null, null_pair};
 pub use response::Response;
-pub use scope::{Scope, Signal};
+pub use scope::{Feed, Scope, Signal, View};
 pub use speed::Speed;
 pub use timing::Timing;
 
@@ -209,6 +209,33 @@ pub fn compare(mut a: Measured, b: &Measured) -> Measured {
 
 /// Puts `signal` through the plugin on every channel and gives back the first channel, as long as the signal, with
 /// the latency the plugin reports taken off. The plugin is reset first.
+/// Puts `left` and `right` through the plugin and gives back its left and right, aligned as [`render_aligned`]
+/// does. A plugin with one input channel hears the two mixed.
+pub fn render_aligned_stereo(
+    plugin: &mut dyn Processor,
+    left: &[f32],
+    right: &[f32],
+) -> Result<(Vec<f32>, Vec<f32>), Error> {
+    plugin.reset()?;
+    let latency = plugin.latency().max(0) as usize;
+    let pad = |x: &[f32]| {
+        let mut x = x.to_vec();
+        x.resize(x.len() + latency, 0.0);
+        x
+    };
+    let input = match plugin.input_channels() {
+        1 => Audio::from_channels(&[pad(&left
+            .iter()
+            .zip(right)
+            .map(|(l, r)| (l + r) / 2.0)
+            .collect::<Vec<_>>())]),
+        _ => Audio::from_channels(&[pad(left), pad(right)]),
+    };
+    let output = plugin.render(&input, None)?;
+    let take = |c: usize| output.channel(c.min(output.channels - 1))[latency..latency + left.len()].to_vec();
+    Ok((take(0), take(1)))
+}
+
 pub fn render_aligned(plugin: &mut dyn Processor, signal: &[f32]) -> Result<Vec<f32>, Error> {
     plugin.reset()?;
     let latency = plugin.latency().max(0) as usize;
