@@ -120,6 +120,11 @@ impl Plugin {
         &self.info
     }
 
+    /// The block size it was last prepared with.
+    pub fn block(&self) -> usize {
+        self.block
+    }
+
     pub fn helper(&self) -> &Helper {
         &self.helper
     }

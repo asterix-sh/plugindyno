@@ -1,12 +1,18 @@
 //! What a plugin did, worked out from what went in and what came out. Nothing here knows about plugins or hosts:
 //! everything takes plain samples, so it is tested on signals whose answers are exact.
 
+mod aliasing;
 mod envelope;
 mod fft;
+mod harmonics;
 mod metric;
+mod scope;
 mod step;
 
+pub use aliasing::{Alias, Aliasing, Spectrogram, alias_free, folded, sort_aliasing, spectrogram};
 pub use envelope::amplitude;
 pub use fft::{Spectrum, blackman_harris, convolve, spectrum};
+pub use harmonics::{HarmonicResponse, LOBE, Tone, harmonic_responses, on_bin, tone_harmonics};
 pub use metric::{Limit, Limits, Metric, Verdict, judge};
+pub use scope::{analyse_scope, default_scope_limits, transfer};
 pub use step::{StepAnalysis, analyse_step, default_step_limits};

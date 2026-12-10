@@ -10,6 +10,32 @@ pub struct Spectrum {
     pub resolution: f64,
 }
 
+impl Spectrum {
+    /// The spectrum cut to about `points` log-spaced bands from `from` to `to` Hz, each band its loudest bin, so a
+    /// tone or harmonic keeps its peak and frequency however few points are drawn. Bands with no bin are left out.
+    pub fn log_bands(&self, from: f64, to: f64, points: usize) -> (Vec<f64>, Vec<f64>) {
+        let ratio = (to / from).powf(1.0 / points.max(1) as f64);
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        let mut k = (from / self.resolution).ceil() as usize;
+        let mut edge = from;
+        while edge < to && k < self.db.len() {
+            edge = (edge * ratio).min(to);
+            let mut loudest: Option<usize> = None;
+            while k < self.db.len() && self.frequencies[k] <= edge {
+                if loudest.is_none_or(|l| self.db[k] > self.db[l]) {
+                    loudest = Some(k);
+                }
+                k += 1;
+            }
+            if let Some(l) = loudest {
+                xs.push(self.frequencies[l]);
+                ys.push(self.db[l]);
+            }
+        }
+        (xs, ys)
+    }
+}
+
 /// A four-term Blackman-Harris window: sidelobes below -92 dB, so a harmonic at -120 dB is not hidden by its
 /// fundamental's leakage.
 pub fn blackman_harris(n: usize) -> Vec<f64> {

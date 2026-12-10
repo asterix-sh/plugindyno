@@ -8,8 +8,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+dyno-signal = { path = "../dyno-signal" }
 realfft = "3"
 serde.workspace = true
-
-[dev-dependencies]
-dyno-signal = { path = "../dyno-signal" }
