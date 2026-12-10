@@ -16,6 +16,7 @@ const LONGEST_ROUND_TRIP: f64 = 0.5;
 
 /// Something that plays and records at once.
 pub trait Duplex: Send {
+    fn name(&self) -> String;
     fn rate(&self) -> f64;
     /// Plays `audio`'s first two channels out and records two inputs from the moment playing starts, for as long as
     /// `audio` and `tail` frames more.
@@ -49,6 +50,10 @@ impl<D: Duplex> Hardware<D> {
 }
 
 impl<D: Duplex> Processor for Hardware<D> {
+    fn name(&self) -> String {
+        self.device.name()
+    }
+
     fn latency(&self) -> i64 {
         self.latency
     }
@@ -135,6 +140,7 @@ pub fn interfaces() -> Vec<InterfaceInfo> {
 
 /// One interface through cpal: two outputs played, two inputs recorded, both at the interface's own rate.
 pub struct Interface {
+    name: String,
     device: cpal::Device,
     outputs: [usize; 2],
     inputs: [usize; 2],
@@ -172,6 +178,7 @@ impl Interface {
             }
         }
         Ok(Self {
+            name: name.to_owned(),
             device,
             outputs,
             inputs,
@@ -181,6 +188,10 @@ impl Interface {
 }
 
 impl Duplex for Interface {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
     fn rate(&self) -> f64 {
         self.rate
     }
@@ -284,6 +295,10 @@ mod tests {
     }
 
     impl Duplex for Loop {
+        fn name(&self) -> String {
+            "Loop".into()
+        }
+
         fn rate(&self) -> f64 {
             48000.0
         }

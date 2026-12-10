@@ -104,7 +104,7 @@ impl Request {
 pub struct Measured {
     pub kind: String,
     pub title: String,
-    /// The plugin measured, as named to load it.
+    /// The plugin measured, by its own name (plugins in a row joined by " + ").
     pub plugin: String,
     /// The plugin measured beside it, when this is a comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]

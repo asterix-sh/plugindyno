@@ -134,9 +134,15 @@ impl Report {
     /// The report for a person: the verdict, the failures with their pictures, then every number.
     pub fn markdown(&self) -> String {
         let mut s = String::new();
-        let _ = writeln!(s, "# {}\n\n`{}`", short_name(&self.plugin), self.plugin);
+        // The plugins by their own names, as measuring them found; the ids they were loaded by below.
+        let first = self.measurements.first().map(|e| &e.measured);
+        let name = first.map_or_else(|| short_name(&self.plugin), |m| m.plugin.clone());
+        let _ = writeln!(s, "# {name}\n\n`{}`", self.plugin);
         if let Some(reference) = &self.reference {
-            let _ = writeln!(s, "\nBeside {} (`{reference}`).", short_name(reference));
+            let theirs = first
+                .and_then(|m| m.reference.clone())
+                .unwrap_or_else(|| short_name(reference));
+            let _ = writeln!(s, "\nBeside {theirs} (`{reference}`).");
         }
         let _ = writeln!(s, "\n**{}**: {}\n", verdict_word(self.verdict), self.summary);
 

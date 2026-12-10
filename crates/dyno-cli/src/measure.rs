@@ -138,27 +138,27 @@ pub fn one(
         stage(&format!("loading {}", chain_name(reference)));
         let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
         stage("taking one from the other");
+        let (ours, their_name) = (loaded.name(), theirs.name());
         return Ok(null_pair(
             &mut loaded,
-            &chain_name(plugin),
+            &ours,
             &mut theirs,
-            &chain_name(reference),
+            &their_name,
             null,
             setup.rate,
             limits,
         )?);
     }
     stage(&format!("measuring {}", chain_name(plugin)));
-    let mut measured = measure(&mut loaded, &chain_name(plugin), request, setup.rate, limits)?;
+    let name = loaded.name();
+    let mut measured = measure(&mut loaded, &name, request, setup.rate, limits)?;
     warn_if_unchanged(&mut loaded, &mut measured, request, setup.rate)?;
     Ok(match reference {
         Some(reference) => {
             stage(&format!("loading and measuring {}", chain_name(reference)));
             let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
-            compare(
-                measured,
-                &measure(&mut theirs, &chain_name(reference), request, setup.rate, limits)?,
-            )
+            let name = theirs.name();
+            compare(measured, &measure(&mut theirs, &name, request, setup.rate, limits)?)
         }
         None => measured,
     })
