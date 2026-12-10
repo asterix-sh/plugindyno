@@ -1,5 +1,5 @@
 use dyno_analysis::{Limit, Limits, Metric, Residue, SILENT_DB, Verdict, level_db, residue, rms};
-use dyno_host::{Error, Plugin};
+use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::{pink_noise, white_noise};
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,7 @@ impl Null {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     null: &Null,
@@ -96,9 +96,9 @@ pub fn measure(
 /// Plugin A's output less plugin B's, for the same noise, each with its reported latency taken off: how far apart
 /// two plugins, or two settings of one, sound. Both must be prepared at `rate`.
 pub fn null_pair(
-    a: &mut Plugin,
+    a: &mut dyn Processor,
     a_name: &str,
-    b: &mut Plugin,
+    b: &mut dyn Processor,
     b_name: &str,
     null: &Null,
     rate: f64,

@@ -1,12 +1,12 @@
 use dyno_analysis::{Limits, Verdict, analyse_step};
-use dyno_host::{Error, Plugin};
+use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::Step;
 
 use crate::{Measured, Request, render_aligned};
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     step: &Step,

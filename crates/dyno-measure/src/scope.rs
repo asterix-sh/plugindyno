@@ -1,5 +1,5 @@
 use dyno_analysis::{Limits, Verdict, analyse_scope, transfer};
-use dyno_host::{Error, Plugin};
+use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, Mark, Role, Trace};
 use dyno_signal::{Shape, burst, wave, white_noise};
 use serde::{Deserialize, Serialize};
@@ -70,7 +70,7 @@ fn signal(s: &Scope, frames: usize, rate: f64) -> Vec<f32> {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     s: &Scope,

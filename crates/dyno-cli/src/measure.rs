@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyno_analysis::{Limits, Verdict};
-use dyno_host::Plugin;
+use dyno_host::{Plugin, Processor, Series};
 use dyno_measure::{Against, Measured, Request, compare, measure, null_pair, short_name};
 use dyno_report::Report;
 use serde::Deserialize;
@@ -20,22 +20,46 @@ pub struct Setup {
     pub realtime: bool,
 }
 
-/// Loads `plugin`, sets its parameters from their own text, prepares it and waits out any silence after preparing.
-/// A plugin still silent after that is unmeasurable: most often a licensed plugin that is not signed in.
-pub fn open(helper: &Path, plugin: &str, sets: &BTreeMap<String, String>, setup: &Setup) -> Result<Plugin, Problem> {
-    let mut loaded = Plugin::load(helper, plugin, setup.rate, setup.block)?;
-    for (name, text) in sets {
-        loaded.set_text(name, text)?;
+/// Loads `plugin`, or several written `a + b + c` in a row, each in its own helper. A parameter is set, from its
+/// own text, on the plugin in the row that has it. Then it is prepared and any silence after preparing waited out;
+/// still silent, it is unmeasurable: most often a licensed plugin that is not signed in.
+pub fn open(
+    helper: &Path,
+    plugin: &str,
+    sets: &BTreeMap<String, String>,
+    setup: &Setup,
+) -> Result<Series<Box<Plugin>>, Problem> {
+    let mut chain = Series(Vec::new());
+    for one in plugin.split(" + ") {
+        chain
+            .0
+            .push(Box::new(Plugin::load(helper, one.trim(), setup.rate, setup.block)?));
     }
-    loaded.prepare(setup.rate, setup.block, 2, setup.realtime)?;
-    if loaded.warm_up()?.is_none() {
+    for (name, text) in sets {
+        if !chain.0.iter_mut().any(|p| p.set_text(name, text).is_ok()) {
+            return Err(Problem::usage(format!(
+                "no plugin in {plugin} has a parameter {name} that takes {text}"
+            )));
+        }
+    }
+    Processor::prepare(&mut chain, setup.rate, setup.block, 2, setup.realtime)?;
+    if chain.warm_up()?.is_none() {
         return Err(Problem {
             code: UNMEASURED,
             kind: "silent",
             message: format!("{plugin} stays silent: is it signed in, bypassed, or an instrument?"),
         });
     }
-    Ok(loaded)
+    Ok(chain)
+}
+
+/// What to call plugins in a row: each by its own name.
+pub fn chain_name(plugin: &str) -> String {
+    plugin
+        .split(" + ")
+        .map(|p| short_name(p.trim()))
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 /// A request from a kind's name and settings, given as JSON or as a spec's table.
@@ -67,21 +91,21 @@ pub fn one(
         let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
         return Ok(null_pair(
             &mut loaded,
-            &short_name(plugin),
+            &chain_name(plugin),
             &mut theirs,
-            &short_name(reference),
+            &chain_name(reference),
             null,
             setup.rate,
             limits,
         )?);
     }
-    let measured = measure(&mut loaded, &short_name(plugin), request, setup.rate, limits)?;
+    let measured = measure(&mut loaded, &chain_name(plugin), request, setup.rate, limits)?;
     Ok(match reference {
         Some(reference) => {
             let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
             compare(
                 measured,
-                &measure(&mut theirs, &short_name(reference), request, setup.rate, limits)?,
+                &measure(&mut theirs, &chain_name(reference), request, setup.rate, limits)?,
             )
         }
         None => measured,

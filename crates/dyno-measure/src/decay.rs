@@ -1,5 +1,5 @@
 use dyno_analysis::{Limits, Verdict, analyse_decay, band_name, deconvolve};
-use dyno_host::{Error, Plugin};
+use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, Heat, Role, Trace};
 use dyno_signal::Sweep;
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,7 @@ impl Default for Decay {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     settings: &Decay,

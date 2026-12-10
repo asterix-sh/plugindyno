@@ -26,7 +26,7 @@ pub use speed::Speed;
 pub use timing::Timing;
 
 use dyno_analysis::{Limits, Metric, Verdict};
-use dyno_host::{Audio, Error, Plugin};
+use dyno_host::{Audio, Error, Processor};
 use dyno_plot::{Figure, Role};
 use serde::{Deserialize, Serialize};
 
@@ -167,7 +167,7 @@ pub fn short_name(plugin: &str) -> String {
 
 /// Measures `plugin`, which must already be prepared at `rate`, and warmed up if it needs it.
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     rate: f64,
@@ -209,12 +209,12 @@ pub fn compare(mut a: Measured, b: &Measured) -> Measured {
 
 /// Puts `signal` through the plugin on every channel and gives back the first channel, as long as the signal, with
 /// the latency the plugin reports taken off. The plugin is reset first.
-pub fn render_aligned(plugin: &mut Plugin, signal: &[f32]) -> Result<Vec<f32>, Error> {
+pub fn render_aligned(plugin: &mut dyn Processor, signal: &[f32]) -> Result<Vec<f32>, Error> {
     plugin.reset()?;
-    let latency = plugin.info().latency.max(0) as usize;
+    let latency = plugin.latency().max(0) as usize;
     let mut padded = signal.to_vec();
     padded.resize(signal.len() + latency, 0.0);
-    let channels = plugin.info().inputs.first().map_or(2, |b| b.channels.max(1));
+    let channels = plugin.input_channels();
     let output = plugin.render(&Audio::repeated(&padded, channels), None)?;
     Ok(output.channel(0)[latency..latency + signal.len()].to_vec())
 }

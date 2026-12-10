@@ -1,5 +1,5 @@
 use dyno_analysis::{Limits, Metric, Spectrum, Verdict, harmonic_responses, on_bin, spectrum, tone_harmonics};
-use dyno_host::{Error, Plugin};
+use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, Mark, Role, Trace};
 use dyno_signal::{Sweep, gain_to_db, sine};
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ impl Default for Harmonics {
 }
 
 /// A tone through the plugin: the frequency it was moved to, on a bin, and the spectrum of half a second of it.
-fn tone(plugin: &mut Plugin, frequency: f64, db: f64, rate: f64) -> Result<(f64, Spectrum), Error> {
+fn tone(plugin: &mut dyn Processor, frequency: f64, db: f64, rate: f64) -> Result<(f64, Spectrum), Error> {
     let frames = (rate / 2.0).round() as usize;
     let f = on_bin(frequency, rate, frames);
     let settle = (SETTLE * rate) as usize;
@@ -92,7 +92,7 @@ pub(crate) fn fault_label(m: &Metric) -> String {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     settings: &Harmonics,

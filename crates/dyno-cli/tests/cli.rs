@@ -134,3 +134,25 @@ fn a_plugin_nulls_against_itself_as_the_reference() {
         .unwrap();
     assert!(rms < -150.0, "{rms}");
 }
+
+#[test]
+fn plugins_in_a_row_are_measured_as_one() {
+    let chain = format!("{} + {}", fixture("DynoDelay"), fixture("DynoDelay"));
+    let out = scratch("series");
+    let (code, json) = dyno(&["--json", "measure", "latency", &chain, "--out", out.to_str().unwrap()]);
+    assert_eq!(code, 0, "{json}");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let metric = |id: &str| {
+        report["measurements"][0]["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap()["value"]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(metric("latency.reported_samples"), 128.0);
+    assert!((metric("latency.measured_samples") - 128.0).abs() < 0.25);
+    assert_eq!(report["measurements"][0]["plugin"], "DynoDelay + DynoDelay");
+}

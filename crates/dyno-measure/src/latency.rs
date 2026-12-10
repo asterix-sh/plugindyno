@@ -1,5 +1,5 @@
 use dyno_analysis::{Limit, Limits, Metric, SILENT_DB, Verdict, delay, residue};
-use dyno_host::{Audio, Error, Plugin};
+use dyno_host::{Audio, Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::white_noise;
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,7 @@ pub fn default_latency_limits() -> Limits {
 }
 
 /// Prepares the plugin again with its own channels, and waits out any silence after it.
-pub(crate) fn prepare_as(plugin: &mut Plugin, rate: f64, block: usize, realtime: bool) -> Result<(), Error> {
+pub(crate) fn prepare_as(plugin: &mut dyn Processor, rate: f64, block: usize, realtime: bool) -> Result<(), Error> {
     let channels = plugin.channels();
     plugin.prepare(rate, block, channels, realtime)?;
     plugin.warm_up()?;
@@ -73,7 +73,7 @@ struct Run {
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     latency: &Latency,
@@ -218,12 +218,12 @@ fn rates(latency: &Latency) -> Vec<f64> {
     rates
 }
 
-fn render(plugin: &mut Plugin, latency: &Latency) -> Result<Vec<Run>, Error> {
+fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Error> {
     let mut blocks = latency.blocks.clone();
     blocks.sort_unstable();
     blocks.dedup();
     let realtime = plugin.realtime();
-    let channels = plugin.info().inputs.first().map_or(2, |b| b.channels.max(1));
+    let channels = plugin.input_channels();
 
     let mut runs = Vec::new();
     for rate in rates(latency) {
@@ -241,7 +241,7 @@ fn render(plugin: &mut Plugin, latency: &Latency) -> Result<Vec<Run>, Error> {
                 rate,
                 block,
                 measured: delay(&noise, &output, longest),
-                reported: plugin.info().latency,
+                reported: plugin.latency(),
                 output,
             });
         }

@@ -1,5 +1,5 @@
 use dyno_analysis::{Limits, Metric, Verdict, analyse_response};
-use dyno_host::{Error, Plugin};
+use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, Mark, Role, Trace};
 use dyno_signal::{Sweep, db_to_gain};
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,7 @@ pub(crate) struct Swept {
 }
 
 /// Puts `sweep` and `after` seconds of silence through the plugin.
-pub(crate) fn sweep_through(plugin: &mut Plugin, sweep: &Sweep, after: f64, rate: f64) -> Result<Swept, Error> {
+pub(crate) fn sweep_through(plugin: &mut dyn Processor, sweep: &Sweep, after: f64, rate: f64) -> Result<Swept, Error> {
     let mut input = sweep.render(rate);
     input.resize(input.len() + (after * rate).round() as usize, 0.0);
     let output = render_aligned(plugin, &input)?;
@@ -51,7 +51,7 @@ pub(crate) fn sweep_through(plugin: &mut Plugin, sweep: &Sweep, after: f64, rate
 }
 
 pub fn measure(
-    plugin: &mut Plugin,
+    plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
     settings: &Response,
