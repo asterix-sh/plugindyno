@@ -2,6 +2,9 @@
 //! gives back a [`Measured`]: its numbers, each judged against a limit, and its figures. The window, the command line
 //! and MCP all go through here, so a measurement is the same wherever it is run.
 
+mod aliasing;
+mod harmonics;
+mod scope;
 mod step;
 
 use dyno_analysis::{Limits, Metric, Verdict};
@@ -15,18 +18,30 @@ use serde::{Deserialize, Serialize};
 pub enum Request {
     /// A level step through a dynamics plugin: the gain envelope's attack and release.
     Step(#[serde(default)] dyno_signal::Step),
+    /// A tone's harmonics, THD across frequency and level, and the harmonics' own responses.
+    Harmonics(harmonics::Harmonics),
+    /// Harmonics folded back past the Nyquist frequency, over level and frequency.
+    Aliasing(aliasing::Aliasing),
+    /// The signal in and out as waves, and the transfer curve.
+    Scope(scope::Scope),
 }
 
 impl Request {
     pub fn kind(&self) -> &'static str {
         match self {
             Request::Step(_) => "step",
+            Request::Harmonics(_) => "harmonics",
+            Request::Aliasing(_) => "aliasing",
+            Request::Scope(_) => "scope",
         }
     }
 
     pub fn title(&self) -> &'static str {
         match self {
             Request::Step(_) => "Level step",
+            Request::Harmonics(_) => "Harmonics",
+            Request::Aliasing(_) => "Aliasing",
+            Request::Scope(_) => "Scope",
         }
     }
 }
@@ -96,6 +111,9 @@ pub fn measure(
 ) -> Result<Measured, Error> {
     match request {
         Request::Step(settings) => step::measure(plugin, name, request, settings, rate, limits),
+        Request::Harmonics(settings) => harmonics::measure(plugin, name, request, settings, rate, limits),
+        Request::Aliasing(settings) => aliasing::measure(plugin, name, request, settings, rate, limits),
+        Request::Scope(settings) => scope::measure(plugin, name, request, settings, rate, limits),
     }
 }
 
