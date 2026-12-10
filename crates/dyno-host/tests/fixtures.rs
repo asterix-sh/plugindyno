@@ -60,6 +60,17 @@ fn block_size_does_not_change_the_output() {
 }
 
 #[test]
+fn a_timed_render_gives_each_block_its_time() {
+    let mut gain = load("DynoGain");
+    let input = noise(10_000);
+    let (output, timings) = gain.render_timed(&input, Some(100)).unwrap();
+    assert_eq!(output, input, "timing changes nothing in the sound");
+    assert_eq!(timings.len(), 100);
+    assert!(timings.iter().all(|t| t.is_finite() && *t >= 0.0), "{timings:?}");
+    assert!(timings.iter().sum::<f64>() < 1e6, "a gain takes well under a second");
+}
+
+#[test]
 fn a_parameter_is_set_from_its_own_text() {
     let mut gain = load("DynoGain");
     let set = gain.set_text("Gain", "-6").unwrap();

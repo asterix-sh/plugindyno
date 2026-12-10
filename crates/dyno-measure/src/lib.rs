@@ -2,12 +2,23 @@
 //! gives back a [`Measured`]: its numbers, each judged against a limit, and its figures. The window, the command line
 //! and MCP all go through here, so a measurement is the same wherever it is run.
 
+mod curve;
+mod latency;
+mod null;
+mod speed;
 mod step;
+mod timing;
 
 use dyno_analysis::{Limits, Metric, Verdict};
 use dyno_host::{Audio, Error, Plugin};
 use dyno_plot::{Figure, Role};
 use serde::{Deserialize, Serialize};
+
+pub use curve::Curve;
+pub use latency::Latency;
+pub use null::{Against, Noise, Null, null_pair};
+pub use speed::Speed;
+pub use timing::Timing;
 
 /// What to measure, and with what signal. Each kind's settings have defaults, so `{"kind": "step"}` is enough.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15,18 +26,39 @@ use serde::{Deserialize, Serialize};
 pub enum Request {
     /// A level step through a dynamics plugin: the gain envelope's attack and release.
     Step(dyno_signal::Step),
+    /// Output level against input level, held at each level until it settles: threshold, knee and ratio.
+    Curve(Curve),
+    /// Level steps of several sizes: how attack and release change with how hard the plugin is hit.
+    Timing(Timing),
+    /// The delay measured against the latency reported, across block sizes and rates, and whether block size
+    /// changes the output.
+    Latency(Latency),
+    /// The output taken from the dry input or from a second run: what is left.
+    Null(Null),
+    /// How long the plugin takes over each block, against how long the block lasts.
+    Speed(Speed),
 }
 
 impl Request {
     pub fn kind(&self) -> &'static str {
         match self {
             Request::Step(_) => "step",
+            Request::Curve(_) => "curve",
+            Request::Timing(_) => "timing",
+            Request::Latency(_) => "latency",
+            Request::Null(_) => "null",
+            Request::Speed(_) => "speed",
         }
     }
 
     pub fn title(&self) -> &'static str {
         match self {
             Request::Step(_) => "Level step",
+            Request::Curve(_) => "Static curve",
+            Request::Timing(_) => "Attack and release",
+            Request::Latency(_) => "Latency",
+            Request::Null(_) => "Null",
+            Request::Speed(_) => "Speed",
         }
     }
 }
@@ -109,6 +141,11 @@ pub fn measure(
 ) -> Result<Measured, Error> {
     match request {
         Request::Step(settings) => step::measure(plugin, name, request, settings, rate, limits),
+        Request::Curve(settings) => curve::measure(plugin, name, request, settings, rate, limits),
+        Request::Timing(settings) => timing::measure(plugin, name, request, settings, rate, limits),
+        Request::Latency(settings) => latency::measure(plugin, name, request, settings, rate, limits),
+        Request::Null(settings) => null::measure(plugin, name, request, settings, rate, limits),
+        Request::Speed(settings) => speed::measure(plugin, name, request, settings, rate, limits),
     }
 }
 
