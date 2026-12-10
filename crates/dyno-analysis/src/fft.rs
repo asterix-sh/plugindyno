@@ -106,6 +106,20 @@ pub(crate) fn forward(x: &[f64], n: usize) -> Vec<Complex64> {
     out
 }
 
+/// The `n` samples whose FFT is `spectrum` (DC to the Nyquist frequency), scaled so `inverse(forward(x))` is `x`.
+pub(crate) fn inverse(spectrum: &[Complex64], n: usize) -> Vec<f64> {
+    let fft = RealFftPlanner::<f64>::new().plan_fft_inverse(n);
+    let mut bins = spectrum.to_vec();
+    // A real signal's DC and Nyquist bins are real.
+    for i in [0, bins.len() - 1] {
+        bins[i].im = 0.0;
+    }
+    let mut out = fft.make_output_vec();
+    fft.process(&mut bins, &mut out).expect("lengths match the plan");
+    out.iter_mut().for_each(|v| *v /= n as f64);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

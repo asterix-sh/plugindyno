@@ -91,6 +91,15 @@ pub fn measure(
     let audible = |f: f64| (20.0..=20000.0).contains(&f);
 
     let mut metrics = first.metrics.clone();
+    // Unexplained at the level where it is worst: a plugin may act as a filter only when quiet.
+    if let Some(worst) = analyses
+        .iter()
+        .filter_map(|a| a.metrics.iter().find(|m| m.id == "response.unexplained_db"))
+        .max_by(|a, b| a.value.total_cmp(&b.value))
+        && let Some(m) = metrics.iter_mut().find(|m| m.id == worst.id)
+    {
+        *m = worst.clone();
+    }
     if analyses.len() > 1 {
         let (at, spread) = xs
             .iter()
