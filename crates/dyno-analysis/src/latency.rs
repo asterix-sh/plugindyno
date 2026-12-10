@@ -129,16 +129,16 @@ mod tests {
 
     #[test]
     fn a_steep_band_pass_starts_on_time_at_every_rate() {
-        // Eighth order: fourth-order Butterworth high and low passes, 300 Hz to 3 kHz, as a radio's band. Its first
+        // Eighth order: fourth-order Butterworth high and low passes, 200 Hz to 4 kHz. Its first
         // sample is tiny, and the tinier the higher the rate, yet it is the output and starts at time zero.
         for rate in [44100.0, 48000.0, 96000.0, 192000.0] {
             let x = white_noise(-20.0, rate as usize, 3);
             let longest = rate as usize / 10;
             let stages = [
-                crate::Biquad::high_pass(300.0, 0.5412, rate),
-                crate::Biquad::high_pass(300.0, 1.3066, rate),
-                crate::Biquad::low_pass(3000.0, 0.5412, rate),
-                crate::Biquad::low_pass(3000.0, 1.3066, rate),
+                crate::Biquad::high_pass(200.0, 0.5412, rate),
+                crate::Biquad::high_pass(200.0, 1.3066, rate),
+                crate::Biquad::low_pass(4000.0, 0.5412, rate),
+                crate::Biquad::low_pass(4000.0, 1.3066, rate),
             ];
             // Silence after the noise, as the measurement sends, so the filter's tail is heard out.
             let mut y: Vec<f64> = x

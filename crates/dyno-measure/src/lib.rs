@@ -162,7 +162,7 @@ fn worst(metrics: &[Metric]) -> Verdict {
     }
 }
 
-/// What to call a plugin in figures and summaries: `vst3:/a/b/Cryo.vst3` and `vst3:Cryo` are both Cryo.
+/// What to call a plugin in figures and summaries: `vst3:/a/b/DynoComp.vst3` and `vst3:DynoComp` are both DynoComp.
 pub fn short_name(plugin: &str) -> String {
     let rest = plugin
         .split_once(':')
@@ -263,12 +263,12 @@ mod tests {
 
     #[test]
     fn plugins_are_called_by_their_names() {
-        assert_eq!(short_name("vst3:/a/b/Cryo.vst3"), "Cryo");
-        assert_eq!(short_name("/a/b/Cryo.vst3"), "Cryo");
+        assert_eq!(short_name("vst3:/a/b/DynoComp.vst3"), "DynoComp");
+        assert_eq!(short_name("/a/b/DynoComp.vst3"), "DynoComp");
         assert_eq!(
             short_name("au:UADx LA-2A Tube Compressor"),
             "UADx LA-2A Tube Compressor"
         );
-        assert_eq!(short_name("vst3:Cryo"), "Cryo");
+        assert_eq!(short_name("vst3:DynoComp"), "DynoComp");
     }
 }

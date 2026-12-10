@@ -342,7 +342,7 @@ fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Err
                 .channel(0)
                 .to_vec();
             // The same noise turned over, from the same start: what the plugin adds of its own (seeded hiss,
-            // crackle, a wood's air) and its even-order distortion come out the same both times and cancel in half
+            // clicks, a room's air) and its even-order distortion come out the same both times and cancel in half
             // the difference, which keeps only what follows the input.
             prepare_as(plugin, rate, block, realtime)?;
             let turned = plugin.render(&Audio::repeated(&negative, channels), None)?;

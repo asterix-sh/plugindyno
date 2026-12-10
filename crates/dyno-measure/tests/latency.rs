@@ -80,15 +80,15 @@ fn a_delay_that_moves_is_judged_against_its_whole_swing_and_says_so() {
     );
 }
 
-/// A voice in a wood: the direct sound through a steep band-pass at -15 dB (its first sample about 1 % of its peak),
-/// then louder echoes from 14 ms, reporting no latency, as Understory at full distance does.
-struct Room {
+/// The direct sound through a steep band-pass at -20 dB (its first sample a small part of its peak), then louder
+/// echoes from 10 ms, reporting no latency.
+struct Echoes {
     rate: f64,
 }
 
-impl dyno_host::Processor for Room {
+impl dyno_host::Processor for Echoes {
     fn name(&self) -> String {
-        "Room".into()
+        "Echoes".into()
     }
     fn latency(&self) -> i64 {
         0
@@ -115,23 +115,23 @@ impl dyno_host::Processor for Room {
     fn render(&mut self, input: &dyno_host::Audio, _: Option<usize>) -> dyno_host::Result<dyno_host::Audio> {
         let rate = self.rate;
         let stages = [
-            dyno_analysis::Biquad::high_pass(300.0, 0.5412, rate),
-            dyno_analysis::Biquad::high_pass(300.0, 1.3066, rate),
-            dyno_analysis::Biquad::low_pass(3000.0, 0.5412, rate),
-            dyno_analysis::Biquad::low_pass(3000.0, 1.3066, rate),
+            dyno_analysis::Biquad::high_pass(200.0, 0.5412, rate),
+            dyno_analysis::Biquad::high_pass(200.0, 1.3066, rate),
+            dyno_analysis::Biquad::low_pass(4000.0, 0.5412, rate),
+            dyno_analysis::Biquad::low_pass(4000.0, 1.3066, rate),
         ];
-        let echoes = [(0.014, 1.0), (0.023, 0.8), (0.037, 0.9), (0.052, 0.6), (0.071, 0.7)];
+        let echoes = [(0.010, 1.0), (0.020, 0.5), (0.030, 0.8), (0.050, 0.5), (0.080, 0.6)];
         let channels: Vec<Vec<f32>> = (0..input.channels)
             .map(|c| {
-                let mut voice: Vec<f64> = input.channel(c).iter().map(|&v| v as f64).collect();
+                let mut direct: Vec<f64> = input.channel(c).iter().map(|&v| v as f64).collect();
                 for stage in &stages {
-                    voice = stage.process(&voice);
+                    direct = stage.process(&direct);
                 }
-                let mut out: Vec<f64> = voice.iter().map(|v| v * 10f64.powf(-15.0 / 20.0)).collect();
+                let mut out: Vec<f64> = direct.iter().map(|v| v * 10f64.powf(-20.0 / 20.0)).collect();
                 for (seconds, gain) in echoes {
                     let lag = (seconds * rate) as usize;
                     for t in lag..out.len() {
-                        out[t] += gain * voice[t - lag];
+                        out[t] += gain * direct[t - lag];
                     }
                 }
                 out.iter().map(|&v| v as f32).collect()
@@ -156,10 +156,10 @@ impl dyno_host::Processor for Room {
 
 #[test]
 fn a_quiet_direct_sound_under_louder_echoes_starts_on_time() {
-    let mut room = Room { rate: RATE };
+    let mut echoes = Echoes { rate: RATE };
     let a = measure(
-        &mut room,
-        "Room",
+        &mut echoes,
+        "Echoes",
         &Request::Latency(Latency::default()),
         RATE,
         &Limits::new(),

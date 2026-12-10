@@ -74,7 +74,7 @@ enum Command {
         realtime: bool,
     },
 
-    /// Measure a plugin: dyno measure step vst3:Cryo --ref au:Reference. Writes a report folder.
+    /// Measure a plugin: dyno measure step vst3:DynoComp --ref au:Reference. Writes a report folder.
     Measure {
         /// What to measure: step, curve, timing, response, harmonics, aliasing, scope, decay, latency, null or speed.
         kind: String,
@@ -108,8 +108,9 @@ enum Command {
         realtime: bool,
     },
 
-    /// One curve from a report, between two x values, at the resolution asked for: dyno curve reports/cryo-1 step
-    /// gain Cryo --from 0.4 --to 0.7 --points 50. Gives the measured points, never interpolated, and the peak and dip.
+    /// One curve from a report, between two x values, at the resolution asked for: dyno curve reports/comp-1 step
+    /// gain DynoComp --from 0.4 --to 0.7 --points 50. Gives the measured points, never interpolated, and the peak and
+    /// dip.
     Curve {
         /// A report folder from dyno measure, dyno run or MCP.
         dir: PathBuf,

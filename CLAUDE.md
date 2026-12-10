@@ -14,7 +14,7 @@ show the fixtures, not real products.
 - `host/`: `dyno-host`, C++ on JUCE 9 (`host/libs/JUCE`, the same commit as our plugins), AGPL-3.0. One process
   per plugin; one JSON line per request and answer on its stdin and stdout, audio as planar little-endian floats after
   a line that says `"audio": {"channels", "frames"}` (`host/src/Main.cpp` says it exactly). It hides its own
-  symbols, or a plugin's weak JUCE symbols would bind to the helper's and crash (Cryo did). Plugins print to stdout,
+  symbols, or a plugin's weak JUCE symbols would bind to the helper's and crash (one did). Plugins print to stdout,
   so the helper keeps the real stdout to itself and points descriptor 1 at stderr. A plugin's own JUCE has its own
   message queue on the same run loop, so what a plugin announces through it (a latency change) reaches JUCE's host
   side late and unordered: the helper asks the plugin for its latency itself (`latencyOf`), never JUCE's copy.
@@ -61,8 +61,8 @@ cargo fmt
 ```
 
 `crates/dyno-host/tests/fixtures.rs` needs the helper and the fixtures built. A change to `host/` is checked by those
-tests; a change that loads real plugins differently is also tried with `dyno probe` on Cryo (VST3 and AU), a UADx
-plugin and Auto-Tune Access, which between them found every hosting problem so far.
+tests; a change that loads real plugins differently is also tried with `dyno probe` on one of our own plugins (VST3
+and AU), a UADx plugin and Auto-Tune Access, which between them found every hosting problem so far.
 
 ## Rules
 
