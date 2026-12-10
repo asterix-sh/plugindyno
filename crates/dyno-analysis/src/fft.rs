@@ -1,4 +1,5 @@
 use realfft::RealFftPlanner;
+use realfft::num_complex::Complex64;
 use std::f64::consts::TAU;
 
 /// A spectrum: each bin's frequency and level in dB of a full-scale sine's peak, so a sine at -6 dBFS reads -6 dB
@@ -92,6 +93,16 @@ pub fn convolve(a: &[f32], b: &[f32]) -> Vec<f64> {
     inverse.process(&mut product, &mut out).expect("lengths match the plan");
     out.truncate(len);
     out.iter_mut().for_each(|v| *v /= n as f64);
+    out
+}
+
+/// The FFT of `x` zero-padded to `n`, from DC to the Nyquist frequency.
+pub(crate) fn forward(x: &[f64], n: usize) -> Vec<Complex64> {
+    let fft = RealFftPlanner::<f64>::new().plan_fft_forward(n);
+    let mut padded = x.to_vec();
+    padded.resize(n, 0.0);
+    let mut out = fft.make_output_vec();
+    fft.process(&mut padded, &mut out).expect("lengths match the plan");
     out
 }
 

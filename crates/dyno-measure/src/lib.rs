@@ -4,9 +4,11 @@
 
 mod aliasing;
 mod curve;
+mod decay;
 mod harmonics;
 mod latency;
 mod null;
+mod response;
 mod scope;
 mod speed;
 mod step;
@@ -14,9 +16,11 @@ mod timing;
 
 pub use aliasing::Aliasing;
 pub use curve::Curve;
+pub use decay::Decay;
 pub use harmonics::Harmonics;
 pub use latency::Latency;
 pub use null::{Against, Noise, Null, null_pair};
+pub use response::Response;
 pub use scope::{Scope, Signal};
 pub use speed::Speed;
 pub use timing::Timing;
@@ -49,6 +53,10 @@ pub enum Request {
     Aliasing(Aliasing),
     /// The signal in and out as waves, and the transfer curve.
     Scope(Scope),
+    /// A log sweep: the plugin's frequency, phase and impulse response, at one level or several.
+    Response(Response),
+    /// A long log sweep and what follows it: how a tail dies away, overall and by octave.
+    Decay(Decay),
 }
 
 impl Request {
@@ -63,6 +71,8 @@ impl Request {
             Request::Harmonics(_) => "harmonics",
             Request::Aliasing(_) => "aliasing",
             Request::Scope(_) => "scope",
+            Request::Response(_) => "response",
+            Request::Decay(_) => "decay",
         }
     }
 
@@ -77,6 +87,8 @@ impl Request {
             Request::Harmonics(_) => "Harmonics",
             Request::Aliasing(_) => "Aliasing",
             Request::Scope(_) => "Scope",
+            Request::Response(_) => "Frequency response",
+            Request::Decay(_) => "Decay",
         }
     }
 }
@@ -167,6 +179,8 @@ pub fn measure(
         Request::Harmonics(settings) => harmonics::measure(plugin, name, request, settings, rate, limits),
         Request::Aliasing(settings) => aliasing::measure(plugin, name, request, settings, rate, limits),
         Request::Scope(settings) => scope::measure(plugin, name, request, settings, rate, limits),
+        Request::Response(settings) => response::measure(plugin, name, request, settings, rate, limits),
+        Request::Decay(settings) => decay::measure(plugin, name, request, settings, rate, limits),
     }
 }
 

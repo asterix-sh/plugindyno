@@ -27,6 +27,7 @@ function(dyno_add_fixture target kind code)
         juce::juce_recommended_warning_flags)
 endfunction()
 
+
 dyno_add_fixture(DynoGain  0 Gain)
 dyno_add_fixture(DynoDelay 1 Dlay)
 dyno_add_fixture(DynoLiar  2 Liar)
@@ -64,3 +65,5 @@ endfunction()
 
 dyno_add_fixture_file(DynoSaturator Satu Saturator.cpp)
 dyno_add_fixture_file(DynoQuadratic Quad Quadratic.cpp)
+dyno_add_fixture_file(DynoFilter Filt Filter.cpp)
+dyno_add_fixture_file(DynoReverb Rvrb Reverb.cpp)
