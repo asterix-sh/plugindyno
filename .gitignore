@@ -1,5 +1,5 @@
 /target/
 /build/
-/reports/
+reports/
 .DS_Store
 .notes/

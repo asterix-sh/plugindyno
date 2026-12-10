@@ -58,12 +58,20 @@ fn an_agent_measures_a_plugin_and_sees_its_faults() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    for tool in ["list_plugins", "describe_plugin", "measure", "run_spec", "read_report"] {
+    for tool in [
+        "list_plugins",
+        "describe_plugin",
+        "measure",
+        "run_spec",
+        "read_report",
+        "curve",
+    ] {
         assert!(names.contains(&tool), "{tool} in {names:?}");
     }
 
+    let out = std::env::temp_dir().join(format!("dyno-mcp-test-{}", std::process::id()));
     let measured = ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-        "name": "measure", "arguments": {"kind": "step", "plugin": fixture("DynoCompFaulty")},
+        "name": "measure", "arguments": {"kind": "step", "plugin": fixture("DynoCompFaulty"), "out": out},
         "_meta": {"progressToken": "step"}}}))
     .unwrap();
     let content = measured["result"]["content"].as_array().unwrap();
@@ -75,6 +83,30 @@ fn an_agent_measures_a_plugin_and_sees_its_faults() {
         "{first}"
     );
     assert!(content.iter().any(|c| c["type"] == "image"), "a picture comes back");
+
+    // The JSON is the compact form, small enough to read whole, and the report is on disk for a closer look.
+    let json = content[1]["text"].as_str().unwrap();
+    assert!(json.len() < 8000, "{} bytes", json.len());
+    let compact: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert!(
+        compact["findings"][0]
+            .as_str()
+            .unwrap()
+            .contains("[release.undershoot_db]")
+    );
+    assert!(out.join("report.json").exists() && out.join("compact.json").exists());
+    let closer = ask(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+        "name": "curve", "arguments": {"dir": out, "measurement": "step", "figure": "gain",
+            "trace": "DynoCompFaulty", "from": 0.45, "to": 0.6, "points": 20}}}))
+    .unwrap();
+    let text = closer["result"]["content"][0]["text"].as_str().unwrap();
+    let slice: serde_json::Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    let points = slice["points"].as_array().unwrap();
+    assert_eq!(points.len(), 20, "{slice}");
+    assert!(points.iter().all(|p| (0.45..=0.6).contains(&p[0].as_f64().unwrap())));
+    // The overshoot's dip lies in this stretch.
+    assert!(slice["dip"][1].as_f64().unwrap() < -17.0, "{slice}");
+    let _ = std::fs::remove_dir_all(&out);
 
     let refused = ask(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
         "name": "measure", "arguments": {"kind": "step", "plugin": fixture("DynoCrash")}}}))
