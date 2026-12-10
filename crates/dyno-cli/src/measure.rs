@@ -178,6 +178,8 @@ pub fn finish(mut report: Report, out: Option<PathBuf>) -> Result<Found, Problem
     let mut text = vec![format!("{}: {}", verdict_word(report.verdict), report.summary)];
     for entry in &report.measurements {
         text.push(format!("  {} ({})", entry.name, verdict_word(entry.measured.verdict)));
+        text.extend(entry.measured.findings.iter().map(|f| format!("    {}", f.text)));
+        text.push(String::new());
         let mut metrics: Vec<_> = entry.measured.metrics.iter().collect();
         metrics.sort_by_key(|m| m.verdict != Verdict::Fail);
         for m in metrics {
@@ -285,7 +287,7 @@ pub fn run(helper: &Path, spec_path: &Path, only: &[String], out: Option<PathBuf
     finish(Report::new(&spec.plugin, spec.reference.as_deref(), results), out)
 }
 
-fn verdict_word(v: Verdict) -> &'static str {
+pub fn verdict_word(v: Verdict) -> &'static str {
     match v {
         Verdict::Fail => "FAIL",
         Verdict::Near => "near",

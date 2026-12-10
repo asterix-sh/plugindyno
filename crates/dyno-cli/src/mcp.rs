@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::Problem;
-use crate::measure::{self, Setup};
+use crate::measure::{self, Setup, verdict_word};
 
 #[derive(Clone)]
 pub struct Dyno {
@@ -94,18 +94,17 @@ fn png(svg: &str) -> Option<ContentBlock> {
     ))
 }
 
-/// A measurement as an agent reads it: one line of verdict, the whole as JSON, then its pictures.
+/// A measurement as an agent reads it: what it found in sentences, worst first, the whole as JSON, then its
+/// pictures.
 fn answer(measured: &Measured, pictures: Pictures) -> CallToolResult {
-    let failures: Vec<String> = measured
-        .metrics
-        .iter()
-        .filter(|m| m.verdict == dyno_analysis::Verdict::Fail)
-        .map(|m| format!("{} {:.2} {} ({})", m.id, m.value, m.unit, m.name))
-        .collect();
-    let line = match failures.len() {
-        0 => format!("{}: {:?}, nothing failed", measured.title, measured.verdict).to_lowercase(),
-        n => format!("{}: {n} failed: {}", measured.title, failures.join("; ")),
-    };
+    let mut line = format!("{} ({}):", measured.title, verdict_word(measured.verdict));
+    for finding in &measured.findings {
+        line.push_str("\n- ");
+        line.push_str(&finding.text);
+        if let Some(id) = &finding.metric {
+            line.push_str(&format!(" [{id}]"));
+        }
+    }
     let mut content = vec![
         ContentBlock::text(line),
         ContentBlock::text(serde_json::to_string(measured).expect("a measurement serialises")),
@@ -166,7 +165,7 @@ impl Dyno {
     }
 
     #[tool(
-        description = "Measure what a plugin does to sound. Kinds: step (a level step's attack, release, overshoot and dip), curve (static curve: threshold, ratio, knee), timing (attack and release across step sizes), response (magnitude, phase, group delay), harmonics (THD, each harmonic), aliasing, scope (waves and transfer curve), decay (reverb tails), latency (measured against reported), null (residue against dry or itself) and speed (time per block). Every number comes with its verdict against its limit (fail, near, pass, or info with no limit). Returns a line naming what failed, the whole measurement as JSON, and its figures as pictures."
+        description = "Measure what a plugin does to sound. Kinds: step (a level step's attack, release, overshoot and dip), curve (static curve: threshold, ratio, knee), timing (attack and release across step sizes), response (magnitude, phase, group delay), harmonics (THD, each harmonic), aliasing, scope (waves and transfer curve), decay (reverb tails), latency (measured against reported), null (residue against dry or itself) and speed (time per block). Every number comes with its verdict against its limit (fail, near, pass, or info with no limit). Returns what it found as sentences, worst first, each ending in its metric id in brackets, then the whole measurement as JSON (findings, metrics, figures), then its figures as pictures."
     )]
     async fn measure(
         &self,

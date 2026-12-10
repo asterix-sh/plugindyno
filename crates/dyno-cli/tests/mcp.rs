@@ -69,7 +69,9 @@ fn an_agent_measures_a_plugin_and_sees_its_faults() {
     let content = measured["result"]["content"].as_array().unwrap();
     let first = content[0]["text"].as_str().unwrap();
     assert!(
-        first.contains("attack.overshoot_db") && first.contains("release.undershoot_db"),
+        first.contains("Attack overshoot: 4.48 dB, over its limit of 1 dB by 3.48 dB")
+            && first.contains("[attack.overshoot_db]")
+            && first.contains("[release.undershoot_db]"),
         "{first}"
     );
     assert!(content.iter().any(|c| c["type"] == "image"), "a picture comes back");

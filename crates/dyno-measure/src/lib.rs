@@ -5,6 +5,7 @@
 mod aliasing;
 mod curve;
 mod decay;
+mod findings;
 mod harmonics;
 mod latency;
 mod null;
@@ -17,6 +18,7 @@ mod timing;
 pub use aliasing::Aliasing;
 pub use curve::Curve;
 pub use decay::Decay;
+pub use findings::{Finding, findings};
 pub use harmonics::Harmonics;
 pub use latency::Latency;
 pub use null::{Against, Noise, Null, null_pair};
@@ -111,13 +113,16 @@ pub struct Measured {
     pub rate: f64,
     /// The worst verdict among the numbers: fail, near, pass, or info when nothing has a limit.
     pub verdict: Verdict,
+    /// What matters, in sentences, worst first; worked out from the metrics, so read those for the numbers.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
     pub metrics: Vec<Metric>,
     pub figures: Vec<Figure>,
 }
 
 impl Measured {
     pub fn new(plugin: &str, request: &Request, rate: f64, metrics: Vec<Metric>, figures: Vec<Figure>) -> Self {
-        Self {
+        let mut measured = Self {
             kind: request.kind().into(),
             title: request.title().into(),
             plugin: plugin.into(),
@@ -125,9 +130,12 @@ impl Measured {
             request: request.clone(),
             rate,
             verdict: worst(&metrics),
+            findings: vec![],
             metrics,
             figures,
-        }
+        };
+        measured.findings = findings(&measured);
+        measured
     }
 
     pub fn metric(&self, id: &str) -> Option<&Metric> {
@@ -204,6 +212,7 @@ pub fn compare(mut a: Measured, b: &Measured) -> Measured {
     for metric in &mut a.metrics {
         metric.reference = b.metric(&metric.id).map(|m| m.value);
     }
+    a.findings = findings(&a);
     a
 }
 

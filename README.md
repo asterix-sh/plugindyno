@@ -49,12 +49,16 @@ cargo test --workspace
 | `null` | What is left after taking away the dry signal, or a second run |
 | `speed` | Time per block against the block's length |
 
+Each measurement also says what it found in plain sentences, worst first: what is past its limit and by how
+much, what is close to one, and where the plugin differs most from its reference.
+
 `dyno measure step <plugin> --ref <plugin>` measures one thing and writes a report folder (`report.json`,
 `summary.md`, every figure as SVG and PNG); `dyno run <spec.toml>` runs everything a spec names, with its limits.
 Exit codes: 0 passed, 1 a limit failed, 2 could not be measured, 3 a usage error.
 
 `dyno mcp` serves the same over the Model Context Protocol on stdio: `list_plugins`, `describe_plugin`, `measure`,
-`run_spec` and `read_report`, each answering with a line naming what failed, the JSON, and the figures as pictures.
+`run_spec` and `read_report`, each answering with what it found in sentences (worst first, each naming its
+metric), the JSON, and the figures as pictures.
 For Claude Code:
 
 ```bash
