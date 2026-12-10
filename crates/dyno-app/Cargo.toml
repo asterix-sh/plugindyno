@@ -12,8 +12,11 @@ name = "dyno-app"
 path = "src/main.rs"
 
 [dependencies]
+dyno-analysis = { path = "../dyno-analysis" }
+dyno-host.workspace = true
+dyno-measure = { path = "../dyno-measure" }
 dyno-plot = { path = "../dyno-plot" }
-# Pre-1.0 and breaking on every release: pinned exactly, moved on purpose.
-gpui = "=0.3.0"
-# font-kit is off by default, and without it the Mac draws no text at all.
-gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+dyno-signal = { path = "../dyno-signal" }
+# GPUI with gpui-component's widgets and the Lucide icons. Pre-1.0 and breaking on every release: pinned exactly.
+gpui-kit = "=0.13.0"
+gpui-kit-assets = "=0.13.0"

@@ -15,15 +15,25 @@ show the fixtures, not real products.
   per plugin; one JSON line per request and answer on its stdin and stdout, audio as planar little-endian floats after
   a line that says `"audio": {"channels", "frames"}` (`host/src/Main.cpp` says it exactly). It hides its own
   symbols, or a plugin's weak JUCE symbols would bind to the helper's and crash (Cryo did). Plugins print to stdout,
-  so the helper keeps the real stdout to itself and points descriptor 1 at stderr.
+  so the helper keeps the real stdout to itself and points descriptor 1 at stderr. A plugin's own JUCE has its own
+  message queue on the same run loop, so anything a plugin announces (a latency change) needs more than one pass of
+  the loop before the helper reads it.
 - `host/fixtures/`: test plugins with known answers. They are VST3 only and loaded by path, never installed.
 - `crates/dyno-host`: starts helpers and talks to them, with a timeout on every command; a crash or hang becomes
   `Error::Crashed` or `Error::TimedOut`. `Plugin::warm_up` waits out plugins that are silent after preparing.
 - `crates/dyno-cli`: `dyno`. With `--json`, one JSON document on stdout. Exit codes: 0 done, 1 a limit failed, 2
   something could not be measured, 3 a usage error.
 - `crates/dyno-plot`: scales, ticks and thinning, with no GPUI in it, so files and the window draw the same model.
-- `crates/dyno-app`: the window, GPUI pinned exactly (`=0.3.0`; it breaks its API on every release). `gpui_platform`
-  needs its `font-kit` feature or the Mac draws no text.
+- `crates/dyno-signal`, `crates/dyno-analysis`, `crates/dyno-measure`: test signals; what came back worked out
+  into numbers with limits and verdicts (no plugins or hosts in it, so it is tested on exact signals); and the two
+  joined on a loaded plugin.
+- `crates/dyno-app`: the window, a workbench in the look of OxiMux and reviu (the user's references, 2026-12-10):
+  tools and chains in a sidebar, the measurement's views as tabs, its signal in a bar below, numbers on the right,
+  the matching command in the status bar. Built on GPUI Kit (`gpui-kit`, pinned exactly: it breaks on every
+  release), whose GPUI is `gpui-pre`, not the official `gpui` crate. Its colours are OxiMux's palettes
+  (Apache-2.0, credited in `NOTICE`) registered as the "Plugin Dyno" themes in `themes/plugin-dyno.json`; take
+  colours from `cx.theme()`, never fixed values, so light and dark both work. reviu is FSL-1.1, not open source:
+  its look may guide us, its code may not be copied here.
 
 Rust is pinned to the toolchain GPUI tracks (`rust-toolchain.toml`).
 

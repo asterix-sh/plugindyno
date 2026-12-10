@@ -13,8 +13,9 @@ Made by [Asterix Audio](https://asterix.sh). Early work: macOS first, Windows la
 
 ## How it is built
 
-- `crates/`: the Rust workspace: signals, analysis, reports, the command line, the MCP server and the window
-  (drawn with [GPUI](https://github.com/zed-industries/gpui)).
+- `crates/`: the Rust workspace: signals, analysis, measurements, the command line and the window, a workbench
+  built with [GPUI Kit](https://github.com/longbridge/gpui-kit) in colours from
+  [OxiMux](https://github.com/nhtera/OxiMux) (see [NOTICE](NOTICE)).
 - `host/`: `dyno-host`, a small C++ program built on [JUCE](https://juce.com) that loads one plugin and renders
   audio through it. The Rust side runs one of these per plugin and talks to it over a pipe, so a plugin that
   crashes or hangs takes nothing else with it.
@@ -32,7 +33,8 @@ ninja -C build/host
 cargo test --workspace
 ```
 
-Then `cargo run -p dyno-cli -- plugins` lists what is installed, `cargo run -p dyno-cli -- describe vst3:<name>`
+`cargo run -p dyno-app` opens the window, measuring the two test compressors to start with. `cargo run -p dyno-cli
+-- plugins` lists what is installed, `cargo run -p dyno-cli -- describe vst3:<name>`
 describes one, and `cargo run -p dyno-cli -- probe au:<name>` puts a tone through it. Add `--json` for output a
 program can read.
 
@@ -43,5 +45,3 @@ The Rust crates are licensed under either of [Apache-2.0](LICENSE-APACHE) or [MI
 `host/` (with its fixtures) links JUCE under its open-source licence and is licensed under the
 [GNU AGPL v3](host/LICENSE.md). It builds separate programs: the Rust crates only start them and talk to them over
 a pipe.
-
-Figtree, in `assets/fonts/figtree`, is under the [SIL Open Font License](assets/fonts/figtree/OFL.txt).
