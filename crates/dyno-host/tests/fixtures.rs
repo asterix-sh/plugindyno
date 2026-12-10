@@ -230,3 +230,46 @@ fn plugins_in_a_row_add_their_latencies_and_their_effects() {
         assert!((o - i * g).abs() < 1e-6, "{o} is not {i} delayed by 128 at -6 dB");
     }
 }
+
+#[test]
+fn a_parameter_is_set_by_its_index_not_by_an_id_that_reads_as_that_number() {
+    let mut gain = load("DynoGain");
+    let (_, parameters) = gain.describe().unwrap();
+    let mode = parameters.iter().find(|p| p.name == "Mode").expect("a Mode parameter");
+    assert_eq!(mode.id.as_deref(), Some("0"), "the fixture gives Mode the id 0");
+    let gain_index = parameters.iter().find(|p| p.name == "Gain").unwrap().index;
+    assert_eq!(gain_index, 0);
+
+    let set = gain.set_value_at(gain_index, 0.25).unwrap();
+    assert_eq!(set.name, "Gain");
+    assert_eq!(set.text, "-12.00");
+}
+
+#[test]
+fn a_word_a_parameter_does_not_take_is_refused_with_the_words_it_does() {
+    let mut gain = load("DynoGain");
+    match gain.set_text("Mode", "Fsat") {
+        Err(Error::Refused(reason)) => {
+            assert!(reason.contains("Plain, Fast"), "{reason}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(gain.set_text("Mode", "fast").unwrap().text, "Fast");
+    assert_eq!(gain.set_text("Mode", "Plain").unwrap().text, "Plain");
+}
+
+#[test]
+fn a_block_of_nothing_is_refused_not_hung() {
+    let mut gain = load("DynoGain");
+    for (rate, block) in [(RATE, 0), (0.0, 512)] {
+        match gain.prepare(rate, block, 2, false) {
+            Err(Error::Refused(reason)) => assert!(reason.contains("must be"), "{reason}"),
+            other => panic!("expected a refusal at {rate} Hz in blocks of {block}, got {other:?}"),
+        }
+    }
+    let helper = find_helper().unwrap();
+    assert!(matches!(
+        Plugin::load(&helper, &fixture("DynoGain"), RATE, 0),
+        Err(Error::Refused(_))
+    ));
+}

@@ -1,5 +1,6 @@
-//! A run's report, as a folder: `report.json` (schema `dyno.report/1`), `summary.md` with the failures first, and
-//! every figure as SVG and PNG. What an agent reads, and what a person opens.
+//! A run's report, as a folder: `report.json` (schema `dyno.report/1`), `compact.json` (`dyno.compact/1`, the
+//! findings, numbers and curves cut to the points that matter), `summary.md` with the failures first, and every
+//! figure as SVG and PNG. What an agent reads, and what a person opens.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -56,7 +57,7 @@ pub struct Tool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
-    /// The name a spec gave it, or its kind.
+    /// The name a spec gave it, or its title ("Level step") when measured alone.
     pub name: String,
     #[serde(flatten)]
     pub measured: Measured,
@@ -318,7 +319,7 @@ mod tests {
     #[test]
     fn a_report_with_silence_and_an_unworkable_number_reads_back() {
         use dyno_analysis::Metric;
-        use dyno_plot::{Axis, Figure, Role, Trace};
+        use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
         let figure = Figure {
             id: "gain".into(),
             title: "Gain".into(),
@@ -330,8 +331,17 @@ mod tests {
                 vec![0.0, 0.5],
                 vec![f64::NEG_INFINITY, -6.0],
             )],
-            limits: vec![],
-            marks: vec![],
+            limits: vec![LimitLine {
+                y: f64::NAN,
+                from: 0.0,
+                to: 1.0,
+            }],
+            marks: vec![Mark {
+                x: 0.5,
+                y: f64::NAN,
+                label: "X".into(),
+                fault: true,
+            }],
             heat: None,
             bars: false,
         };
@@ -348,6 +358,7 @@ mod tests {
         let m = &read.measurements[0].measured;
         assert!(m.figures[0].traces[0].ys[0].is_nan() && m.figures[0].traces[0].ys[1] == -6.0);
         assert!(m.metrics[0].value.is_nan());
+        assert!(m.figures[0].marks[0].y.is_nan() && m.figures[0].limits[0].y.is_nan());
     }
 
     #[test]

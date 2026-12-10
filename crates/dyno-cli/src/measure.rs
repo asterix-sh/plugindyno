@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyno_analysis::{Limits, Verdict};
-use dyno_host::{Plugin, Processor, Series};
-use dyno_measure::{Against, Measured, Request, changes_nothing, compare, measure, null_pair, short_name};
+use dyno_host::{Error, Plugin, Processor, Series};
+use dyno_measure::{Against, Measured, Request, compare, measure, null_pair, short_name};
 use dyno_report::Report;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,12 +42,18 @@ pub fn open(
             None => plugins.push(Some(Plugin::load(helper, one, setup.rate, setup.block)?)),
         }
     }
-    for (name, text) in sets {
-        if !plugins.iter_mut().flatten().any(|p| p.set_text(name, text).is_ok()) {
-            return Err(Problem::usage(format!(
-                "no plugin in {plugin} has a parameter {name} that takes {text}"
-            )));
+    'sets: for (name, text) in sets {
+        for one in plugins.iter_mut().flatten() {
+            match one.set_text(name, text) {
+                Ok(_) => continue 'sets,
+                // Not this plugin's: the next in the row may have it.
+                Err(Error::Refused(why)) if why.starts_with("no parameter called ") => {}
+                // Its own, and a value it does not take: said in the plugin's own words.
+                Err(Error::Refused(why)) => return Err(Problem::usage(format!("{name}={text}: {why}"))),
+                Err(e) => return Err(e.into()),
+            }
         }
+        return Err(Problem::usage(format!("no plugin in {plugin} has a parameter {name}")));
     }
     // Back into the order they were written, plugins and interfaces alike.
     let mut interfaces = chain.into_iter();
@@ -115,7 +121,10 @@ pub fn request(kind: &str, settings: Value) -> Result<Request, Problem> {
         other => return Err(Problem::usage(format!("settings must be an object, not {other}"))),
     };
     object.insert("kind".into(), json!(kind));
-    serde_json::from_value(Value::Object(object)).map_err(|e| Problem::usage(format!("{kind}: {e}")))
+    let request: Request =
+        serde_json::from_value(Value::Object(object)).map_err(|e| Problem::usage(format!("{kind}: {e}")))?;
+    request.check().map_err(|e| Problem::usage(format!("{kind}: {e}")))?;
+    Ok(request)
 }
 
 /// Measures one plugin, and the reference beside it when there is one, telling `setup.stage` each stage as it starts.
@@ -151,8 +160,7 @@ pub fn one(
     }
     stage(&format!("measuring {}", chain_name(plugin)));
     let name = loaded.name();
-    let mut measured = measure(&mut loaded, &name, request, setup.rate, limits)?;
-    warn_if_unchanged(&mut loaded, &mut measured, request, setup.rate)?;
+    let measured = measure(&mut loaded, &name, request, setup.rate, limits)?;
     Ok(match reference {
         Some(reference) => {
             stage(&format!("loading and measuring {}", chain_name(reference)));
@@ -162,24 +170,6 @@ pub fn one(
         }
         None => measured,
     })
-}
-
-/// A plugin that leaves its input bit for bit (locked, bypassed, a control at zero) gives numbers that describe
-/// nothing: a flat response, no harmonics. Checked after every measurement, once it is done, and said first. The
-/// null against dry says it itself.
-fn warn_if_unchanged(
-    plugin: &mut dyn Processor,
-    measured: &mut Measured,
-    request: &Request,
-    rate: f64,
-) -> Result<(), Problem> {
-    if matches!(request, Request::Null(null) if null.against == Against::Dry) {
-        return Ok(());
-    }
-    if let Some(finding) = changes_nothing(plugin, rate)? {
-        measured.findings.insert(0, finding);
-    }
-    Ok(())
 }
 
 /// Writes the report and says what it found.

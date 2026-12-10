@@ -20,7 +20,9 @@ Made by [Asterix Audio](https://asterix.sh). Early work: macOS first, Windows la
   audio through it. The Rust side runs one of these per plugin and talks to it over a pipe, so a plugin that
   crashes or hangs takes nothing else with it.
 - `host/fixtures/`: tiny test plugins whose answers are known (a gain, a delay, a delay that does not report its
-  latency, a delay that swings, one that crashes, one that hangs), used to test the host and the measurements.
+  latency, a delay that swings, one that crashes, one that hangs, a clean compressor and one with the faults a level
+  step shows, a saturator that aliases, a pure second harmonic, a shelf and low-pass filter, a reverb that dies away
+  in exactly a second), used to test the host and the measurements.
 
 ## Building
 

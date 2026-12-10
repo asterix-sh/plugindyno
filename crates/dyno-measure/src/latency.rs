@@ -102,7 +102,14 @@ struct Run {
     moves: f64,
     reported: i64,
     output: Vec<f32>,
+    /// In the smallest blocks only: the largest sample of difference between two renders of the same noise, the
+    /// plugin's own randomness (noise, crackle, a random wander not started again on a reset).
+    repeat_dbfs: Option<f64>,
 }
+
+/// A difference between block sizes within this of the plugin's difference from itself is its randomness. Wide
+/// enough that a difference no larger than its own does not read as near the limit either.
+const RANDOMNESS_DB: f64 = 12.0;
 
 pub fn measure(
     plugin: &mut dyn Processor,
@@ -235,6 +242,39 @@ pub fn measure(
             Some(b) if b.0 >= x.0 => Some(b),
             _ => Some(x),
         });
+    let repeat = runs
+        .iter()
+        .filter_map(|r| r.repeat_dbfs)
+        .fold(None, |most: Option<f64>, x| Some(most.map_or(x, |m| m.max(x))));
+    if let Some(repeat) = repeat {
+        metrics.push(Metric::new(
+            "blocks.repeat_dbfs",
+            "The same blocks twice differ by",
+            repeat,
+            "dBFS",
+            "the largest sample of difference between two renders of the same noise in the smallest blocks: the \
+             plugin's own randomness",
+        ));
+    }
+    // A plugin that differs from itself is judged on block size only past that, or its randomness would be blamed on
+    // the block size.
+    let random = repeat.filter(|&r| {
+        limit("blocks.difference_dbfs")
+            .and_then(|l| l.max)
+            .is_some_and(|max| r + RANDOMNESS_DB > max)
+    });
+    let blocks_limit = match (limit("blocks.difference_dbfs"), random) {
+        (Some(l), Some(r)) => Some(Limit {
+            max: Some(r + RANDOMNESS_DB),
+            why: Some(format!(
+                "raised from {} dBFS to {RANDOMNESS_DB} dB above what two renders in the same blocks differ by, as \
+                 the plugin differs from itself",
+                l.max.unwrap_or_default()
+            )),
+            ..l.clone()
+        }),
+        (l, _) => l.cloned(),
+    };
     if let Some((db, at)) = worst_blocks {
         metrics.push(
             Metric::new(
@@ -245,7 +285,7 @@ pub fn measure(
                 "the largest sample of difference between the output in the smallest blocks and in any other",
             )
             .at(at)
-            .judged(limit("blocks.difference_dbfs")),
+            .judged(blocks_limit.as_ref()),
         );
     }
 
@@ -284,6 +324,22 @@ pub fn measure(
     }
 
     let mut measured = Measured::new(name, request, rate, metrics, figures);
+    if let Some(r) = random {
+        measured.findings.insert(
+            0,
+            Finding {
+                verdict: Verdict::Info,
+                text: format!(
+                    "Two renders of the same noise in the same blocks differ by up to {r:.1} dBFS: the plugin is not \
+                     the same twice (noise, crackle or a wander not started again on a reset), so block size is \
+                     judged only on a difference more than {RANDOMNESS_DB} dB past that."
+                ),
+                metric: Some("blocks.repeat_dbfs".into()),
+                figure: None,
+                at: None,
+            },
+        );
+    }
     if moves >= MOVES {
         let span = moving.span.unwrap_or_default();
         measured.findings.insert(
@@ -335,12 +391,20 @@ fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Err
         let negative: Vec<f32> = padded.iter().map(|v| -v).collect();
         let part = noise.len() / latency.windows.max(1);
 
-        for &block in &blocks {
+        for (i, &block) in blocks.iter().enumerate() {
             prepare_as(plugin, rate, block, realtime)?;
             let output = plugin
                 .render(&Audio::repeated(&padded, channels), None)?
                 .channel(0)
                 .to_vec();
+            // The same again in the smallest blocks: block sizes can only be told apart past what differs anyway.
+            let repeat_dbfs = if i == 0 {
+                prepare_as(plugin, rate, block, realtime)?;
+                let again = plugin.render(&Audio::repeated(&padded, channels), None)?;
+                Some(residue(again.channel(0), &output, rate).peak_db)
+            } else {
+                None
+            };
             // The same noise turned over, from the same start: what the plugin adds of its own (seeded hiss,
             // clicks, a room's air) and its even-order distortion come out the same both times and cancel in half
             // the difference, which keeps only what follows the input.
@@ -384,6 +448,7 @@ fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Err
                 moves: if moves.is_finite() { moves } else { 0.0 },
                 reported: plugin.latency(),
                 output,
+                repeat_dbfs,
             });
         }
     }

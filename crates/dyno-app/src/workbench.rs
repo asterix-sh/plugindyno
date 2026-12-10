@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use dyno_analysis::{Metric, Verdict};
-use dyno_host::Event;
+use dyno_host::{Event, Parameter};
 use dyno_measure::{Against, Measured, Null, Request};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -215,6 +215,19 @@ impl Chain {
             1 => names.into_iter().next(),
             _ => Some(format!("'{}'", names.join(" + "))),
         }
+    }
+
+    /// A `--set` for each parameter moved from its default in the plugins not bypassed, so the command measures
+    /// what the window does.
+    fn sets(&self) -> String {
+        let parameters: Vec<&Parameter> = self
+            .slots
+            .iter()
+            .filter(|s| !s.bypassed)
+            .filter_map(Slot::session)
+            .flat_map(|s| &s.parameters)
+            .collect();
+        set_args(&parameters)
     }
 
     fn ids(&self) -> Option<String> {
@@ -640,9 +653,10 @@ impl Workbench {
             }
             _ => String::new(),
         };
+        let sets = self.chains[0].sets();
         match (self.chains[0].command_name(), self.chains[1].command_name()) {
-            (Some(a), Some(b)) => format!("dyno measure {kind} {a} --ref {b}{with} --json"),
-            (Some(a), None) => format!("dyno measure {kind} {a}{with} --json"),
+            (Some(a), Some(b)) => format!("dyno measure {kind} {a} --ref {b}{with}{sets} --json"),
+            (Some(a), None) => format!("dyno measure {kind} {a}{with}{sets} --json"),
             _ => "dyno plugins".into(),
         }
     }
@@ -1589,6 +1603,15 @@ fn with_changes(request: &Request, changes: &serde_json::Map<String, serde_json:
     serde_json::from_value(serde_json::Value::Object(fields)).ok()
 }
 
+/// `--set 'Name=text'` for each parameter not at its default, quoted for a shell.
+fn set_args(parameters: &[&Parameter]) -> String {
+    parameters
+        .iter()
+        .filter(|p| (p.value - p.default).abs() > 1e-6)
+        .map(|p| format!(" --set '{}'", format!("{}={}", p.name, p.text).replace('\'', "'\\''")))
+        .collect()
+}
+
 fn quiet_note(text: &str, cx: &mut Context<Workbench>) -> AnyElement {
     div()
         .p_3()
@@ -1802,6 +1825,34 @@ mod tests {
         assert_eq!(typed("-40, -20"), serde_json::json!([-40.0, -20.0]));
         assert_eq!(typed("left"), serde_json::json!("left"));
         assert_eq!(typed("true"), serde_json::json!(true));
+    }
+
+    #[test]
+    fn parameters_moved_from_their_defaults_go_with_the_command() {
+        let parameter = |name: &str, value: f32, text: &str| Parameter {
+            index: 0,
+            id: None,
+            name: name.into(),
+            label: String::new(),
+            value,
+            text: text.into(),
+            default: 0.5,
+            default_text: "0.0".into(),
+            steps: 0,
+            discrete: false,
+            boolean: false,
+            automatable: true,
+            values: None,
+        };
+        let (gain, mode, untouched) = (
+            parameter("Gain", 0.25, "-12.0"),
+            parameter("Bob's Mode", 1.0, "Fast"),
+            parameter("Mix", 0.5, "50"),
+        );
+        assert_eq!(
+            set_args(&[&gain, &mode, &untouched]),
+            " --set 'Gain=-12.0' --set 'Bob'\\''s Mode=Fast'"
+        );
     }
 
     #[test]

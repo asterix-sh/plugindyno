@@ -168,3 +168,96 @@ fn a_quiet_direct_sound_under_louder_echoes_starts_on_time() {
     assert_eq!(verdict(&a, "latency.starts_samples").0, 0.0, "{:#?}", a.metrics);
     assert_eq!(verdict(&a, "latency.difference_samples").1, Verdict::Pass);
 }
+
+/// Its input with hiss at about -80 dBFS from a generator never started again, so no two renders are the same.
+struct Hiss {
+    rate: f64,
+    state: u32,
+}
+
+impl dyno_host::Processor for Hiss {
+    fn name(&self) -> String {
+        "Hiss".into()
+    }
+    fn latency(&self) -> i64 {
+        0
+    }
+    fn input_channels(&self) -> usize {
+        2
+    }
+    fn rate(&self) -> f64 {
+        self.rate
+    }
+    fn block(&self) -> usize {
+        512
+    }
+    fn channels(&self) -> usize {
+        2
+    }
+    fn realtime(&self) -> bool {
+        false
+    }
+    fn prepare(&mut self, rate: f64, _: usize, _: usize, _: bool) -> dyno_host::Result<()> {
+        self.rate = rate;
+        Ok(())
+    }
+    fn render(&mut self, input: &dyno_host::Audio, _: Option<usize>) -> dyno_host::Result<dyno_host::Audio> {
+        let channels: Vec<Vec<f32>> = (0..input.channels)
+            .map(|c| {
+                input
+                    .channel(c)
+                    .iter()
+                    .map(|&x| {
+                        self.state ^= self.state << 13;
+                        self.state ^= self.state >> 17;
+                        self.state ^= self.state << 5;
+                        x + (self.state as f32 / u32::MAX as f32 - 0.5) * 2e-4
+                    })
+                    .collect()
+            })
+            .collect();
+        Ok(dyno_host::Audio::from_channels(&channels))
+    }
+    fn render_timed(
+        &mut self,
+        input: &dyno_host::Audio,
+        block: Option<usize>,
+    ) -> dyno_host::Result<(dyno_host::Audio, Vec<f64>)> {
+        Ok((self.render(input, block)?, vec![]))
+    }
+    fn reset(&mut self) -> dyno_host::Result<()> {
+        Ok(())
+    }
+    fn warm_up(&mut self) -> dyno_host::Result<Option<std::time::Duration>> {
+        Ok(Some(std::time::Duration::ZERO))
+    }
+}
+
+#[test]
+fn randomness_is_not_blamed_on_the_block_size() {
+    let mut hiss = Hiss {
+        rate: RATE,
+        state: 0x2545_f491,
+    };
+    let a = measure(
+        &mut hiss,
+        "Hiss",
+        &Request::Latency(Latency::default()),
+        RATE,
+        &Limits::new(),
+    )
+    .unwrap();
+    let (repeat, _) = verdict(&a, "blocks.repeat_dbfs");
+    assert!(repeat > -100.0, "{repeat}");
+    let (difference, v) = verdict(&a, "blocks.difference_dbfs");
+    assert_eq!(v, Verdict::Pass, "{difference} against {repeat}");
+    assert!(
+        a.findings[0].text.starts_with("Two renders of the same noise"),
+        "{:?}",
+        a.findings
+    );
+
+    let still = latency("DynoGain");
+    assert!(still.findings.iter().all(|f| !f.text.starts_with("Two renders")));
+    assert_eq!(verdict(&still, "blocks.difference_dbfs").1, Verdict::Pass);
+}

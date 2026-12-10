@@ -131,6 +131,11 @@ fn values<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
         .collect())
 }
 
+/// One value read back as [`values`] reads a list: a mark at a gain that could not be read was written as null.
+fn value<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
+}
+
 impl Trace {
     pub fn new(name: &str, role: Role, xs: Vec<f64>, ys: Vec<f64>) -> Self {
         Self {
@@ -145,15 +150,20 @@ impl Trace {
 /// A limit drawn across part of the x axis at a height.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LimitLine {
+    #[serde(deserialize_with = "value")]
     pub y: f64,
+    #[serde(deserialize_with = "value")]
     pub from: f64,
+    #[serde(deserialize_with = "value")]
     pub to: f64,
 }
 
 /// Something found at a point: a fault in amber, or a note.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mark {
+    #[serde(deserialize_with = "value")]
     pub x: f64,
+    #[serde(deserialize_with = "value")]
     pub y: f64,
     pub label: String,
     pub fault: bool,

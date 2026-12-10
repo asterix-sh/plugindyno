@@ -80,6 +80,22 @@ impl Request {
         }
     }
 
+    /// Settings that cannot be measured, said before anything is rendered: a level step's tone needs a few periods
+    /// in each part to read its level from.
+    pub fn check(&self) -> Result<(), String> {
+        match self {
+            Request::Step(s) => tone_parts(
+                s.frequency,
+                [("before", s.before), ("hold", s.hold), ("after", s.after)],
+            ),
+            Request::Timing(t) => tone_parts(
+                t.frequency,
+                [("before", t.before), ("hold", t.hold), ("after", t.after)],
+            ),
+            _ => Ok(()),
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
             Request::Step(_) => "Level step",
@@ -99,6 +115,25 @@ impl Request {
             Request::Decay(_) => "Decay",
         }
     }
+}
+
+/// The fewest periods of a level step's tone in each of its parts.
+const TONE_PERIODS: f64 = 10.0;
+
+fn tone_parts(frequency: f64, parts: [(&str, f64); 3]) -> Result<(), String> {
+    if !(frequency.is_finite() && frequency > 0.0) {
+        return Err(format!("frequency must be above 0 Hz, not {frequency}"));
+    }
+    let least = TONE_PERIODS / frequency;
+    for (name, seconds) in parts {
+        if seconds.is_nan() || seconds < least {
+            return Err(format!(
+                "{name} must last at least {TONE_PERIODS} periods of the tone ({least} s at {frequency} Hz), not \
+                 {seconds} s"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What a measurement found.
@@ -175,8 +210,28 @@ pub fn short_name(plugin: &str) -> String {
         .to_owned()
 }
 
-/// Measures `plugin`, which must already be prepared at `rate`, and warmed up if it needs it.
+/// Measures `plugin`, which must already be prepared at `rate`, and warmed up if it needs it. A plugin that leaves
+/// its input bit for bit (locked, bypassed, a control at zero) gives numbers that describe nothing, a flat response
+/// and no harmonics, so that is checked once the measurement is done and said first. The null against dry says it
+/// itself.
 pub fn measure(
+    plugin: &mut dyn Processor,
+    name: &str,
+    request: &Request,
+    rate: f64,
+    limits: &Limits,
+) -> Result<Measured, Error> {
+    request.check().map_err(Error::Refused)?;
+    let mut measured = measure_only(plugin, name, request, rate, limits)?;
+    if !matches!(request, Request::Null(null) if null.against == Against::Dry)
+        && let Some(finding) = changes_nothing(plugin, rate)?
+    {
+        measured.findings.insert(0, finding);
+    }
+    Ok(measured)
+}
+
+fn measure_only(
     plugin: &mut dyn Processor,
     name: &str,
     request: &Request,
@@ -199,8 +254,11 @@ pub fn measure(
 }
 
 /// A's measurement with B's laid over it: B's curves join A's figures as the reference, and each of A's numbers
-/// carries B's value beside it. A's verdicts stand; B is there to compare with.
+/// carries B's value beside it. A's verdicts stand; B is there to compare with. What A's measurement said first
+/// of its own (that the plugin changes nothing, that it expands) stays first.
 pub fn compare(mut a: Measured, b: &Measured) -> Measured {
+    let from_numbers = findings(&a);
+    let notes: Vec<Finding> = a.findings.drain(..).filter(|f| !from_numbers.contains(f)).collect();
     a.reference = Some(b.plugin.clone());
     for figure in &mut a.figures {
         if let Some(theirs) = b.figures.iter().find(|f| f.id == figure.id) {
@@ -214,12 +272,11 @@ pub fn compare(mut a: Measured, b: &Measured) -> Measured {
     for metric in &mut a.metrics {
         metric.reference = b.metric(&metric.id).map(|m| m.value);
     }
-    a.findings = findings(&a);
+    a.findings = notes;
+    a.findings.extend(findings(&a));
     a
 }
 
-/// Puts `signal` through the plugin on every channel and gives back the first channel, as long as the signal, with
-/// the latency the plugin reports taken off. The plugin is reset first.
 /// Puts `left` and `right` through the plugin and gives back its left and right, aligned as [`render_aligned`]
 /// does. A plugin with one input channel hears the two mixed.
 pub fn render_aligned_stereo(
@@ -247,6 +304,8 @@ pub fn render_aligned_stereo(
     Ok((take(0), take(1)))
 }
 
+/// Puts `signal` through the plugin on every channel and gives back the first channel, as long as the signal, with
+/// the latency the plugin reports taken off. The plugin is reset first.
 pub fn render_aligned(plugin: &mut dyn Processor, signal: &[f32]) -> Result<Vec<f32>, Error> {
     plugin.reset()?;
     let latency = plugin.latency().max(0) as usize;

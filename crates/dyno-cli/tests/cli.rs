@@ -218,3 +218,69 @@ fn compact_is_small_and_curve_looks_closer() {
     assert_eq!(code, 3, "a figure that is not there is a usage error");
     let _ = std::fs::remove_dir_all(&out);
 }
+
+#[test]
+fn a_plugin_that_changes_nothing_says_so_beside_a_reference() {
+    let out = scratch("unchanged-ref");
+    let (code, json) = dyno(&[
+        "--json",
+        "measure",
+        "response",
+        &fixture("DynoGain"),
+        "--ref",
+        &fixture("DynoFilter"),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{json}");
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let first = report["measurements"][0]["findings"][0]["text"].as_str().unwrap();
+    assert!(first.starts_with("Its output is its input, bit for bit"), "{first}");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn a_value_a_parameter_does_not_take_is_named_with_the_ones_it_does() {
+    let out = scratch("misspelt");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dyno"));
+    command.args([
+        "measure",
+        "step",
+        &fixture("DynoGain"),
+        "--set",
+        "Mode=Fsat",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    let done = command.output().unwrap();
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert_eq!(done.status.code(), Some(3), "{said}");
+    assert!(said.contains("it takes Plain, Fast"), "{said}");
+
+    let (code, _) = dyno(&[
+        "measure",
+        "step",
+        &fixture("DynoGain"),
+        "--set",
+        "Nothing=1",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3, "a parameter no plugin has");
+}
+
+#[test]
+fn a_step_too_short_for_its_tone_is_a_usage_error() {
+    let (code, json) = dyno(&[
+        "--json",
+        "measure",
+        "step",
+        &fixture("DynoComp"),
+        "--with",
+        r#"{"frequency": 50, "before": 0.1}"#,
+        "--out",
+        scratch("short").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3, "{json}");
+    assert!(json.contains("before must last"), "{json}");
+}

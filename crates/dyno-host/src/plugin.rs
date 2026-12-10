@@ -159,8 +159,8 @@ impl Plugin {
         Ok((parse(&answer)?, parameters))
     }
 
-    /// Sets a parameter, named by its name, the format's id or its index, from the plugin's own text for a value
-    /// ("4:1", "250 µs", "-6 dB").
+    /// Sets a parameter, named by the format's id or its name, from the plugin's own text for a value ("4:1",
+    /// "250 µs", "-6 dB"). A value it cannot take is refused, with the values it can when it has a list of them.
     pub fn set_text(&mut self, parameter: &str, text: &str) -> Result<SetResult> {
         self.set(json!({ "cmd": "set", "param": parameter, "text": text }))
     }
@@ -259,7 +259,7 @@ impl Plugin {
     /// signed in, or one that only makes sound from MIDI.
     pub fn warm_up(&mut self) -> Result<Option<Duration>> {
         let channels = self.info.inputs.first().map_or(2, |b| b.channels.max(1));
-        let probe = Audio::repeated(&sine(1000.0, -20.0, self.block, self.rate), channels);
+        let probe = Audio::repeated(&dyno_signal::sine(1000.0, -20.0, self.block, self.rate), channels);
         let started = Instant::now();
 
         let result = loop {
@@ -282,12 +282,4 @@ impl Plugin {
 
 fn parse<T: for<'de> Deserialize<'de>>(answer: &Value) -> Result<T> {
     serde_json::from_value(answer.clone()).map_err(|e| Error::Protocol(format!("{e} in {answer}")))
-}
-
-/// A sine at `db` dBFS peak.
-pub(crate) fn sine(frequency: f64, db: f64, frames: usize, rate: f64) -> Vec<f32> {
-    let amplitude = 10f64.powf(db / 20.0);
-    (0..frames)
-        .map(|i| (amplitude * (std::f64::consts::TAU * frequency * i as f64 / rate).sin()) as f32)
-        .collect()
 }
