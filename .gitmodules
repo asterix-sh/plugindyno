@@ -1,0 +1,4 @@
+[submodule "host/libs/JUCE"]
+	path = host/libs/JUCE
+	url = https://github.com/juce-framework/JUCE.git
+	shallow = true

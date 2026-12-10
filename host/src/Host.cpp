@@ -1,0 +1,495 @@
+#include "Host.h"
+
+#include <stdexcept>
+
+namespace dyno
+{
+namespace
+{
+[[noreturn]] void fail (const juce::String& message)
+{
+    throw std::runtime_error (message.toStdString());
+}
+
+juce::String shortFormatName (const juce::String& juceName)
+{
+    if (juceName == "VST3")
+        return "vst3";
+
+    if (juceName == "AudioUnit")
+        return "au";
+
+    return juceName.toLowerCase();
+}
+
+juce::var object()
+{
+    return juce::var (new juce::DynamicObject());
+}
+
+// Runs fn on the message thread and waits for it. The reader thread must never hold up the message thread
+// while it waits, or a plugin that needs it during creation (AUv3) would deadlock.
+template <typename Fn>
+void onMessageThread (Fn&& fn)
+{
+    if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+    {
+        fn();
+        return;
+    }
+
+    juce::WaitableEvent done;
+    juce::MessageManager::callAsync ([&]
+    {
+        fn();
+        done.signal();
+    });
+    done.wait();
+}
+
+juce::var describeBus (const juce::AudioProcessor::Bus& bus, bool main)
+{
+    auto b = object();
+    b.getDynamicObject()->setProperty ("name", bus.getName());
+    b.getDynamicObject()->setProperty ("channels", bus.getNumberOfChannels());
+    b.getDynamicObject()->setProperty ("layout", bus.getCurrentLayout().getDescription());
+    b.getDynamicObject()->setProperty ("enabled", bus.isEnabled());
+    b.getDynamicObject()->setProperty ("main", main);
+    return b;
+}
+
+juce::var describeBuses (const juce::AudioProcessor& p, bool input)
+{
+    juce::Array<juce::var> buses;
+
+    for (int i = 0; i < p.getBusCount (input); ++i)
+        buses.add (describeBus (*p.getBus (input, i), i == 0));
+
+    return buses;
+}
+
+bool nameMatches (const juce::String& candidate, const juce::String& wanted)
+{
+    // Audio Units name themselves "Manufacturer: Name".
+    return candidate.equalsIgnoreCase (wanted)
+        || candidate.fromLastOccurrenceOf (": ", false, false).equalsIgnoreCase (wanted);
+}
+} // namespace
+
+juce::Optional<juce::AudioPlayHead::PositionInfo> Host::PlayHead::getPosition() const
+{
+    PositionInfo info;
+    const auto seconds = (double) samples / sampleRate;
+    info.setTimeInSamples (samples);
+    info.setTimeInSeconds (seconds);
+    info.setBpm (bpm);
+    info.setTimeSignature (TimeSignature { 4, 4 });
+    info.setPpqPosition (seconds * bpm / 60.0);
+    info.setPpqPositionOfLastBarStart (std::floor (seconds * bpm / 240.0) * 4.0);
+    info.setIsPlaying (true);
+    return info;
+}
+
+Host::Host()
+{
+    juce::addHeadlessDefaultFormatsToManager (formats);
+}
+
+Host::~Host() = default;
+
+void Host::unloadOnMessageThread()
+{
+    if (instance != nullptr && prepared)
+        instance->releaseResources();
+
+    instance.reset();
+    prepared = false;
+}
+
+juce::var Host::handle (const juce::String& command, const juce::var& request, const Audio& in, Audio& out)
+{
+    if (command == "hello")    return hello();
+    if (command == "list")     return list (request);
+    if (command == "load")     return load (request);
+    if (command == "describe") return describe();
+    if (command == "set")      return set (request);
+    if (command == "prepare")  return prepare (request);
+    if (command == "render")   return render (request, in, out);
+    if (command == "reset")    return reset();
+    if (command == "unload")   return unload();
+
+    fail ("unknown command: " + command);
+}
+
+juce::var Host::hello()
+{
+    auto r = object();
+    auto* o = r.getDynamicObject();
+    o->setProperty ("name", "dyno-host");
+    o->setProperty ("version", DYNO_HOST_VERSION);
+    o->setProperty ("juce", juce::SystemStats::getJUCEVersion());
+
+    juce::Array<juce::var> names;
+    for (auto* f : formats.getFormats())
+        names.add (shortFormatName (f->getName()));
+
+    o->setProperty ("formats", names);
+    return r;
+}
+
+juce::var Host::list (const juce::var& request)
+{
+    const auto only = request["format"].toString();
+    juce::Array<juce::var> plugins;
+
+    for (auto* f : formats.getFormats())
+    {
+        const auto shortName = shortFormatName (f->getName());
+
+        if (only.isNotEmpty() && only != shortName)
+            continue;
+
+        for (const auto& id : f->searchPathsForPlugins (f->getDefaultLocationsToSearch(), true, false))
+        {
+            auto p = object();
+            p.getDynamicObject()->setProperty ("format", shortName);
+            p.getDynamicObject()->setProperty ("name", shortName == "vst3" ? juce::File (id).getFileNameWithoutExtension()
+                                                                          : f->getNameOfPluginFromIdentifier (id));
+            p.getDynamicObject()->setProperty ("id", id);
+            plugins.add (p);
+        }
+    }
+
+    auto r = object();
+    r.getDynamicObject()->setProperty ("plugins", plugins);
+    return r;
+}
+
+// "vst3:/path/To.vst3", "/path/To.vst3", "vst3:Name", "au:Name" or "au:aufx,Subt,Manu".
+juce::String Host::resolve (const juce::String& plugin, juce::AudioPluginFormat*& format)
+{
+    auto kind = plugin.upToFirstOccurrenceOf (":", false, false).toLowerCase();
+    auto rest = plugin.fromFirstOccurrenceOf (":", false, false);
+
+    if (! plugin.contains (":") || juce::File::isAbsolutePath (plugin))
+    {
+        kind = plugin.endsWithIgnoreCase (".vst3") ? "vst3" : "";
+        rest = plugin;
+    }
+
+    for (auto* f : formats.getFormats())
+    {
+        if (shortFormatName (f->getName()) != kind)
+            continue;
+
+        format = f;
+
+        if (juce::File::isAbsolutePath (rest))
+        {
+            if (! juce::File (rest).exists())
+                fail ("no plugin at " + rest);
+
+            return rest;
+        }
+
+        for (const auto& id : f->searchPathsForPlugins (f->getDefaultLocationsToSearch(), true, false))
+        {
+            if (nameMatches (f->getNameOfPluginFromIdentifier (id), rest)
+                || (kind == "vst3" && juce::File (id).getFileNameWithoutExtension().equalsIgnoreCase (rest))
+                || (kind == "au" && id.endsWithIgnoreCase ("/" + rest)))
+                return id;
+        }
+
+        fail ("no " + kind + " plugin named " + rest);
+    }
+
+    fail ("cannot tell the format of \"" + plugin + "\": write vst3:<name or path> or au:<name>");
+}
+
+juce::var Host::load (const juce::var& request)
+{
+    const auto wanted = request["plugin"].toString();
+    const auto rate = request.hasProperty ("rate") ? (double) request["rate"] : 48000.0;
+    const auto block = request.hasProperty ("block") ? (int) request["block"] : 512;
+
+    juce::AudioPluginFormat* format = nullptr;
+    const auto id = resolve (wanted, format);
+
+    juce::OwnedArray<juce::PluginDescription> types;
+    onMessageThread ([&] { format->findAllTypesForFile (types, id); });
+
+    if (types.isEmpty())
+        fail ("the " + format->getName() + " at " + id + " holds no plugin it could read");
+
+    auto* chosen = types.getFirst();
+    const auto wantedName = wanted.fromFirstOccurrenceOf (":", false, false);
+
+    for (auto* t : types)
+        if (nameMatches (t->name, wantedName))
+            chosen = t;
+
+    if (instance != nullptr)
+        onMessageThread ([this] { unloadOnMessageThread(); });
+
+    juce::WaitableEvent created;
+    juce::String error;
+
+    juce::MessageManager::callAsync ([&]
+    {
+        formats.createPluginInstanceAsync (*chosen, rate, block,
+                                           [&] (std::unique_ptr<juce::AudioPluginInstance> made, const juce::String& message)
+                                           {
+                                               instance = std::move (made);
+                                               error = message;
+                                               created.signal();
+                                           });
+    });
+
+    created.wait();
+
+    if (instance == nullptr)
+        fail ("could not load " + chosen->name + ": " + (error.isNotEmpty() ? error : juce::String ("no reason given")));
+
+    formatName = shortFormatName (format->getName());
+    playHead.sampleRate = rate;
+    instance->setPlayHead (&playHead);
+    prepared = false;
+
+    return info();
+}
+
+juce::AudioPluginInstance& Host::plugin() const
+{
+    if (instance == nullptr)
+        fail ("no plugin loaded");
+
+    return *instance;
+}
+
+juce::var Host::info() const
+{
+    auto& p = plugin();
+    const auto& d = p.getPluginDescription();
+
+    auto r = object();
+    auto* o = r.getDynamicObject();
+    o->setProperty ("name", d.name);
+    o->setProperty ("manufacturer", d.manufacturerName);
+    o->setProperty ("version", d.version);
+    o->setProperty ("format", formatName);
+    o->setProperty ("id", d.fileOrIdentifier);
+    o->setProperty ("category", d.category);
+    o->setProperty ("inputs", describeBuses (p, true));
+    o->setProperty ("outputs", describeBuses (p, false));
+    o->setProperty ("latency", p.getLatencySamples());
+    o->setProperty ("tail", p.getTailLengthSeconds());
+    o->setProperty ("parameters", p.getParameters().size());
+    return r;
+}
+
+juce::var Host::describe()
+{
+    auto& p = plugin();
+    juce::Array<juce::var> params;
+
+    for (auto* param : p.getParameters())
+    {
+        auto e = object();
+        auto* o = e.getDynamicObject();
+        const auto value = param->getValue();
+        const auto def = param->getDefaultValue();
+
+        o->setProperty ("index", param->getParameterIndex());
+
+        if (auto* hosted = dynamic_cast<juce::HostedAudioProcessorParameter*> (param))
+            o->setProperty ("id", hosted->getParameterID());
+
+        o->setProperty ("name", param->getName (128));
+        o->setProperty ("label", param->getLabel());
+        o->setProperty ("value", value);
+        o->setProperty ("text", param->getText (value, 128));
+        o->setProperty ("default", def);
+        o->setProperty ("default_text", param->getText (def, 128));
+        o->setProperty ("steps", param->getNumSteps());
+        o->setProperty ("discrete", param->isDiscrete());
+        o->setProperty ("boolean", param->isBoolean());
+        o->setProperty ("automatable", param->isAutomatable());
+
+        if (param->isDiscrete() && param->getNumSteps() <= 64)
+        {
+            juce::Array<juce::var> strings;
+            for (const auto& s : param->getAllValueStrings())
+                strings.add (s);
+
+            if (! strings.isEmpty())
+                o->setProperty ("values", strings);
+        }
+
+        params.add (e);
+    }
+
+    auto r = info();
+    r.getDynamicObject()->setProperty ("parameters", params);
+    return r;
+}
+
+juce::AudioProcessorParameter& Host::findParameter (const juce::var& key) const
+{
+    const auto& params = plugin().getParameters();
+    const auto wanted = key.toString();
+
+    for (auto* param : params)
+        if (auto* hosted = dynamic_cast<juce::HostedAudioProcessorParameter*> (param))
+            if (hosted->getParameterID() == wanted)
+                return *param;
+
+    for (auto* param : params)
+        if (param->getName (128).equalsIgnoreCase (wanted))
+            return *param;
+
+    if (key.isInt() || key.isInt64())
+        if (auto* param = params[(int) key])
+            return *param;
+
+    fail ("no parameter called " + wanted);
+}
+
+juce::var Host::set (const juce::var& request)
+{
+    auto& param = findParameter (request["param"]);
+    float value = 0.0f;
+
+    if (request.hasProperty ("text"))
+        value = param.getValueForText (request["text"].toString());
+    else if (request.hasProperty ("value"))
+        value = (float) (double) request["value"];
+    else
+        fail ("set needs a text or a value");
+
+    if (! (value >= 0.0f && value <= 1.0f))
+        fail ("value out of 0 to 1: " + juce::String (value));
+
+    param.beginChangeGesture();
+    param.setValueNotifyingHost (value);
+    param.endChangeGesture();
+
+    auto r = object();
+    auto* o = r.getDynamicObject();
+    o->setProperty ("index", param.getParameterIndex());
+    o->setProperty ("name", param.getName (128));
+    o->setProperty ("value", param.getValue());
+    o->setProperty ("text", param.getText (param.getValue(), 128));
+    return r;
+}
+
+juce::var Host::prepare (const juce::var& request)
+{
+    auto& p = plugin();
+    const auto rate = request.hasProperty ("rate") ? (double) request["rate"] : 48000.0;
+    const auto block = request.hasProperty ("block") ? (int) request["block"] : 512;
+    const auto channels = request.hasProperty ("channels") ? (int) request["channels"] : 2;
+    const auto realtime = (bool) request["realtime"];
+
+    if (prepared)
+        p.releaseResources();
+
+    const auto set = channels == 1 ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo();
+
+    // Main buses at the width asked for and every other bus off; failing that (an Audio Unit often cannot turn
+    // a sidechain off), only the main buses. A bus left on is fed silence.
+    const auto layoutFor = [&] (bool othersOff)
+    {
+        auto layout = p.getBusesLayout();
+
+        for (auto* buses : { &layout.inputBuses, &layout.outputBuses })
+            for (int i = 0; i < buses->size(); ++i)
+                if (i == 0 || othersOff)
+                    buses->getReference (i) = i == 0 ? set : juce::AudioChannelSet::disabled();
+
+        return layout;
+    };
+
+    const auto layoutTaken = p.setBusesLayout (layoutFor (true)) || p.setBusesLayout (layoutFor (false));
+
+    p.setNonRealtime (! realtime);
+    p.setRateAndBufferSizeDetails (rate, block);
+    p.prepareToPlay (rate, block);
+
+    // A VST3 that changes its latency in prepareToPlay tells the host through the message thread. Anything posted
+    // there before this empty call has run once it returns, so the latency read below is the new one.
+    onMessageThread ([] {});
+
+    prepared = true;
+    blockSize = block;
+    playHead.sampleRate = rate;
+    playHead.samples = 0;
+
+    auto r = info();
+    r.getDynamicObject()->setProperty ("layout_taken", layoutTaken);
+    r.getDynamicObject()->setProperty ("rate", rate);
+    r.getDynamicObject()->setProperty ("block", block);
+    return r;
+}
+
+juce::var Host::render (const juce::var& request, const Audio& in, Audio& out)
+{
+    auto& p = plugin();
+
+    if (! prepared)
+        fail ("render before prepare");
+
+    if (in.channels < 1 || in.frames < 1)
+        fail ("render needs audio");
+
+    const auto block = request.hasProperty ("block") ? juce::jlimit (1, blockSize, (int) request["block"]) : blockSize;
+    const auto mainIn = p.getMainBusNumInputChannels();
+    const auto mainOut = p.getMainBusNumOutputChannels();
+    const auto width = juce::jmax (p.getTotalNumInputChannels(), p.getTotalNumOutputChannels(), 1);
+
+    out.channels = mainOut;
+    out.frames = in.frames;
+    out.samples.assign ((size_t) mainOut * (size_t) in.frames, 0.0f);
+
+    juce::AudioBuffer<float> buffer (width, block);
+    juce::MidiBuffer midi;
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+
+    for (int start = 0; start < in.frames; start += block)
+    {
+        const auto n = juce::jmin (block, in.frames - start);
+        buffer.setSize (width, n, false, false, true);
+        buffer.clear();
+        midi.clear();
+
+        for (int ch = 0; ch < mainIn; ++ch)
+            buffer.copyFrom (ch, 0, in.samples.data() + (size_t) (ch % in.channels) * (size_t) in.frames + (size_t) start, n);
+
+        p.processBlock (buffer, midi);
+        playHead.samples += n;
+
+        for (int ch = 0; ch < mainOut; ++ch)
+            std::copy_n (buffer.getReadPointer (ch), n, out.samples.data() + (size_t) ch * (size_t) in.frames + (size_t) start);
+    }
+
+    auto r = object();
+    auto* o = r.getDynamicObject();
+    o->setProperty ("latency", p.getLatencySamples());
+    o->setProperty ("block", block);
+    o->setProperty ("ms", juce::Time::getMillisecondCounterHiRes() - started);
+    return r;
+}
+
+juce::var Host::reset()
+{
+    plugin().reset();
+    playHead.samples = 0;
+    return object();
+}
+
+juce::var Host::unload()
+{
+    onMessageThread ([this] { unloadOnMessageThread(); });
+    return object();
+}
+
+} // namespace dyno
