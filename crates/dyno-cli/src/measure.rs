@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyno_analysis::{Limits, Verdict};
 use dyno_host::{Plugin, Processor, Series};
-use dyno_measure::{Against, Measured, Null, Request, compare, measure, null_pair, short_name};
+use dyno_measure::{Against, Measured, Request, changes_nothing, compare, measure, null_pair, short_name};
 use dyno_report::Report;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -176,12 +176,8 @@ fn warn_if_unchanged(
     if matches!(request, Request::Null(null) if null.against == Against::Dry) {
         return Ok(());
     }
-    let null = Request::Null(Null::default());
-    let check = measure(plugin, "", &null, rate, &Limits::new())?;
-    if let Some(first) = check.findings.first()
-        && first.text.starts_with("Its output is its input")
-    {
-        measured.findings.insert(0, first.clone());
+    if let Some(finding) = changes_nothing(plugin, rate)? {
+        measured.findings.insert(0, finding);
     }
     Ok(())
 }

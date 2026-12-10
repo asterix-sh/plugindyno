@@ -320,16 +320,29 @@ pub fn measure(
         vec![spectrum_figure, bars, thd_frequency, thd_level, responses_figure],
     );
 
-    if let Some(finding) = moves_pitch(&t.harmonics_dbc) {
+    if let Some(finding) = moves_pitch(&t.harmonics_dbc, gain_to_db(t.thd_n)) {
         measured.findings.insert(0, finding);
     }
     Ok(measured)
 }
 
-/// A harmonic louder than the tone put in: the plugin moved the pitch (a shifter, an octaver) or made a tone of its
-/// own, so THD is not distortion here. Said first, before any number is taken for one.
-fn moves_pitch(harmonics_dbc: &[f64]) -> Option<Finding> {
-    let (k, &dbc) = harmonics_dbc.iter().enumerate().find(|(_, dbc)| **dbc > 0.0)?;
+/// A harmonic louder than the tone put in, or everything but the tone louder than it: the plugin moved the pitch (a
+/// shifter, an octaver, a pitch corrector pulling it to a note) or made a tone of its own, so THD is not distortion
+/// here. Said first, before any number is taken for one.
+fn moves_pitch(harmonics_dbc: &[f64], thd_n_db: f64) -> Option<Finding> {
+    let Some((k, &dbc)) = harmonics_dbc.iter().enumerate().find(|(_, dbc)| **dbc > 0.0) else {
+        return (thd_n_db > 0.0).then(|| Finding {
+            verdict: Verdict::Info,
+            text: format!(
+                "The tone put in is mostly gone from the output, everything else {thd_n_db:.1} dB above it: the \
+                 plugin moves the pitch (a corrector pulling it to a note, a shifter) or replaces it, so these \
+                 harmonics and THD do not describe distortion."
+            ),
+            metric: Some("tone.thdn_db".into()),
+            figure: None,
+            at: None,
+        });
+    };
     let ordinal = match k + 2 {
         2 => "second".to_owned(),
         3 => "third".to_owned(),
@@ -353,9 +366,11 @@ mod tests {
 
     #[test]
     fn a_harmonic_louder_than_the_tone_is_said_to_move_the_pitch() {
-        let up_an_octave = moves_pitch(&[80.1, -16.0, -40.0]).expect("said");
+        let up_an_octave = moves_pitch(&[80.1, -16.0, -40.0], 80.0).expect("said");
         assert!(up_an_octave.text.starts_with("Its strongest tone is the second harmonic"), "{}", up_an_octave.text);
         assert_eq!(up_an_octave.metric.as_deref(), Some("tone.h2_dbc"));
-        assert!(moves_pitch(&[-55.7, -74.2, -76.9]).is_none(), "ordinary distortion says nothing");
+        assert!(moves_pitch(&[-55.7, -74.2, -76.9], -55.0).is_none(), "ordinary distortion says nothing");
+        let corrected = moves_pitch(&[-116.2, -124.9], 18.9).expect("said");
+        assert!(corrected.text.starts_with("The tone put in is mostly gone"), "{}", corrected.text);
     }
 }
