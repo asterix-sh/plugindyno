@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyno_analysis::{Limits, Verdict};
 use dyno_host::{Plugin, Processor, Series};
-use dyno_measure::{Against, Measured, Request, compare, measure, null_pair, short_name};
+use dyno_measure::{Against, Measured, Null, Request, compare, measure, null_pair, short_name};
 use dyno_report::Report;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -149,7 +149,8 @@ pub fn one(
         )?);
     }
     stage(&format!("measuring {}", chain_name(plugin)));
-    let measured = measure(&mut loaded, &chain_name(plugin), request, setup.rate, limits)?;
+    let mut measured = measure(&mut loaded, &chain_name(plugin), request, setup.rate, limits)?;
+    warn_if_unchanged(&mut loaded, &mut measured, request, setup.rate)?;
     Ok(match reference {
         Some(reference) => {
             stage(&format!("loading and measuring {}", chain_name(reference)));
@@ -161,6 +162,28 @@ pub fn one(
         }
         None => measured,
     })
+}
+
+/// A plugin that leaves its input bit for bit (locked, bypassed, a control at zero) gives numbers that describe
+/// nothing: a flat response, no harmonics. Checked after every measurement, once it is done, and said first. The
+/// null against dry says it itself.
+fn warn_if_unchanged(
+    plugin: &mut dyn Processor,
+    measured: &mut Measured,
+    request: &Request,
+    rate: f64,
+) -> Result<(), Problem> {
+    if matches!(request, Request::Null(null) if null.against == Against::Dry) {
+        return Ok(());
+    }
+    let null = Request::Null(Null::default());
+    let check = measure(plugin, "", &null, rate, &Limits::new())?;
+    if let Some(first) = check.findings.first()
+        && first.text.starts_with("Its output is its input")
+    {
+        measured.findings.insert(0, first.clone());
+    }
+    Ok(())
 }
 
 /// Writes the report and says what it found.
