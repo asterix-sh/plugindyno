@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use dyno_analysis::Limits;
 use dyno_host::{Listed, Parameter, Plugin, find_helper};
-use dyno_measure::{Measured, Request, compare, measure, short_name};
+use dyno_measure::{Against, Measured, Request, compare, measure, null_pair, short_name};
 
 pub const RATE: f64 = 48000.0;
 pub const BLOCK: usize = 512;
@@ -33,6 +33,7 @@ impl PluginRef {
     }
 
     pub fn from_path(path: PathBuf) -> Self {
+        let path = path.canonicalize().unwrap_or(path);
         let id = format!("vst3:{}", path.display());
         Self {
             format: "vst3".into(),
@@ -87,8 +88,27 @@ pub fn set(session: &Session, index: usize, value: f32) -> Result<(f32, String),
     Ok((set.value, set.text))
 }
 
-/// Measures A, and B beside it when there is one. Run in the background.
+/// Measures A, and B beside it when there is one; a null against the reference takes A from B. Run in the
+/// background.
 pub fn run(a: &Session, b: Option<&Session>, request: &Request) -> Result<Measured, String> {
+    if let Request::Null(null) = request
+        && null.against == Against::Reference
+    {
+        let b = b.ok_or("choose a plugin for B to null A against")?;
+        let mut first = a.handle.lock().map_err(|_| "the plugin's helper was lost")?;
+        let mut second = b.handle.lock().map_err(|_| "the plugin's helper was lost")?;
+        return null_pair(
+            &mut first,
+            &a.plugin.name,
+            &mut second,
+            &b.plugin.name,
+            null,
+            RATE,
+            &Limits::new(),
+        )
+        .map_err(|e| e.to_string());
+    }
+
     let one = |s: &Session| -> Result<Measured, String> {
         let mut plugin = s.handle.lock().map_err(|_| "the plugin's helper was lost")?;
         measure(&mut plugin, &s.plugin.name, request, RATE, &Limits::new()).map_err(|e| e.to_string())

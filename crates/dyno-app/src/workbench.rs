@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use dyno_analysis::{Metric, Verdict};
-use dyno_measure::{Measured, Request};
+use dyno_measure::{Against, Measured, Null, Request};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
@@ -102,7 +102,15 @@ impl Tool {
             Tool::Scope => vec![Request::Scope(Default::default())],
             Tool::Decay => vec![Request::Decay(Default::default())],
             Tool::Latency => vec![Request::Latency(Default::default())],
-            Tool::Null => vec![Request::Null(Default::default())],
+            Tool::Null => [Against::Dry, Against::Itself, Against::Reference]
+                .into_iter()
+                .map(|against| {
+                    Request::Null(Null {
+                        against,
+                        ..Default::default()
+                    })
+                })
+                .collect(),
             Tool::Speed => vec![Request::Speed(Default::default())],
         }
     }
@@ -162,6 +170,8 @@ pub struct Workbench {
     palette: Option<(Entity<CommandState>, usize)>,
     filter: Entity<InputState>,
     drag: Option<Drag>,
+    /// Where the last report was saved, or why it was not.
+    saved: Option<String>,
 }
 
 impl Workbench {
@@ -191,6 +201,7 @@ impl Workbench {
             palette: None,
             filter,
             drag: None,
+            saved: None,
         };
         this.focus.focus(window, cx);
 
@@ -269,7 +280,7 @@ impl Workbench {
     fn open_current(&mut self, cx: &mut Context<Self>) {
         self.figure = 0;
         let request = self.current_request();
-        match self.results.get(request.kind()) {
+        match self.results.get(request.title()) {
             Some(State::Done(measured)) => {
                 if let Some(figure) = measured.figures.first().cloned() {
                     self.plot.update(cx, |plot, cx| plot.set(figure, cx));
@@ -286,7 +297,7 @@ impl Workbench {
             return;
         };
         let b = self.chains[1].session().cloned();
-        let kind = request.kind();
+        let kind = request.title();
         if matches!(self.results.get(kind), Some(State::Running)) {
             self.again.insert(kind);
             return;
@@ -301,7 +312,7 @@ impl Workbench {
             this.update(cx, |this, cx| {
                 match result {
                     Ok(measured) => {
-                        let shown = this.current_request().kind() == kind;
+                        let shown = this.current_request().title() == kind;
                         let figure = measured.figures.get(this.figure).or(measured.figures.first()).cloned();
                         if shown && let Some(figure) = figure {
                             this.plot.update(cx, |plot, cx| plot.set(figure, cx));
@@ -312,7 +323,7 @@ impl Workbench {
                         this.results.insert(kind, State::Failed(e));
                     }
                 }
-                if this.again.remove(kind) && this.current_request().kind() == kind {
+                if this.again.remove(kind) && this.current_request().title() == kind {
                     this.results.remove(kind);
                     this.measure(this.current_request(), cx);
                 }
@@ -360,7 +371,7 @@ impl Workbench {
     }
 
     fn measured(&self) -> Option<&Measured> {
-        match self.results.get(self.current_request().kind())? {
+        match self.results.get(self.current_request().title())? {
             State::Done(m) => Some(m),
             _ => None,
         }
@@ -369,17 +380,79 @@ impl Workbench {
     fn failing(&self, tool: Tool) -> bool {
         tool.tabs()
             .iter()
-            .any(|r| matches!(self.results.get(r.kind()), Some(State::Done(m)) if m.failures() > 0))
+            .any(|r| matches!(self.results.get(r.title()), Some(State::Done(m)) if m.failures() > 0))
     }
 
     fn command(&self) -> String {
-        let kind = self.current_request().kind();
+        let request = self.current_request();
+        let kind = request.kind();
+        // Settings that differ from the kind's own defaults go with the command, so it measures what is shown.
+        let with = match (
+            serde_json::to_value(&request),
+            serde_json::from_value::<Request>(serde_json::json!({ "kind": kind })),
+        ) {
+            (Ok(serde_json::Value::Object(mut fields)), Ok(default)) if default != request => {
+                fields.remove("kind");
+                format!(" --with '{}'", serde_json::Value::Object(fields))
+            }
+            _ => String::new(),
+        };
         let name = |chain: &Chain| chain.plugin().map(PluginRef::command_name);
         match (name(&self.chains[0]), name(&self.chains[1])) {
-            (Some(a), Some(b)) => format!("dyno measure {kind} {a} --ref {b} --json"),
-            (Some(a), None) => format!("dyno measure {kind} {a} --json"),
+            (Some(a), Some(b)) => format!("dyno measure {kind} {a} --ref {b}{with} --json"),
+            (Some(a), None) => format!("dyno measure {kind} {a}{with} --json"),
             _ => "dyno plugins".into(),
         }
+    }
+
+    /// Writes everything measured so far as a report folder, as `dyno run` would, and shows it in the Finder.
+    fn save_report(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.chains[0].plugin().cloned() else {
+            return;
+        };
+        let b = self.chains[1].plugin().cloned();
+        let mut done: Vec<(String, Measured)> = Tool::ALL
+            .iter()
+            .flat_map(|t| t.tabs())
+            .filter_map(|r| match self.results.get(r.title()) {
+                Some(State::Done(m)) => Some((r.title().to_owned(), (**m).clone())),
+                _ => None,
+            })
+            .collect();
+        if done.is_empty() {
+            self.saved = Some("Nothing measured to save".into());
+            cx.notify();
+            return;
+        }
+        done.dedup_by(|x, y| x.0 == y.0);
+        cx.spawn(async move |this, cx| {
+            let written = cx
+                .background_spawn(async move {
+                    let seconds = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let dir = std::env::current_dir()?
+                        .join("reports")
+                        .join(format!("{}-{seconds}", a.name.replace(' ', "-")));
+                    let mut report = dyno_report::Report::new(&a.id, b.as_ref().map(|b| b.id.as_str()), done);
+                    report.write(&dir)?;
+                    let _ = std::process::Command::new("open")
+                        .arg("-R")
+                        .arg(dir.join("summary.md"))
+                        .status();
+                    std::io::Result::Ok(dir)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.saved = Some(match written {
+                    Ok(dir) => format!("Saved to {}", dir.display()),
+                    Err(e) => format!("Could not save: {e}"),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn open_palette(&mut self, chain: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -499,7 +572,14 @@ impl Workbench {
                 .justify_between()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Plugin Dyno"))
                 .child(search)
-                .child(div().w(px(60.0))),
+                .child(
+                    Button::new("save")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Lucide::FileText))
+                        .label("Save report")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_report(cx))),
+                ),
         )
     }
 
@@ -645,7 +725,7 @@ impl Workbench {
                 e.clone(),
                 cx,
             ),
-            Chain::Ready(_) => match self.results.get(tabs[selected].kind()) {
+            Chain::Ready(_) => match self.results.get(tabs[selected].title()) {
                 Some(State::Done(_)) => div().size_full().child(self.plot.clone()).into_any_element(),
                 Some(State::Failed(e)) => empty(
                     Icon::new(Lucide::CircleAlert),
@@ -730,7 +810,7 @@ impl Workbench {
 
     fn signal_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let request = self.current_request();
-        let running = matches!(self.results.get(request.kind()), Some(State::Running));
+        let running = matches!(self.results.get(request.title()), Some(State::Running));
         let chips = settings_chips(&request);
         let ready = self.chains[0].session().is_some();
 
@@ -910,7 +990,7 @@ impl Workbench {
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = match self.results.get(self.current_request().kind()) {
+        let state = match self.results.get(self.current_request().title()) {
             None => "Nothing measured".to_string(),
             Some(State::Running) => "Measuring".to_string(),
             Some(State::Done(m)) => match m.failures() {
@@ -933,7 +1013,8 @@ impl Workbench {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("Plugin Dyno {}", env!("CARGO_PKG_VERSION")))
                     .child(state)
-                    .children(latency),
+                    .children(latency)
+                    .children(self.saved.clone()),
             )
             .right(
                 h_flex()

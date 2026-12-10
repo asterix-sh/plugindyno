@@ -1546,6 +1546,7 @@ dependencies = [
  "dyno-host",
  "dyno-measure",
  "dyno-plot",
+ "dyno-report",
  "dyno-signal",
  "gpui-kit",
  "gpui-kit-assets",

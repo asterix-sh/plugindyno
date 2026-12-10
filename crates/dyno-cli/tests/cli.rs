@@ -105,3 +105,32 @@ fn a_crash_is_unmeasured() {
     ]);
     assert_eq!(code, 2);
 }
+
+#[test]
+fn a_plugin_nulls_against_itself_as_the_reference() {
+    let gain = fixture("DynoGain");
+    let out = scratch("null-pair");
+    let (code, json) = dyno(&[
+        "--json",
+        "measure",
+        "null",
+        &gain,
+        "--ref",
+        &gain,
+        "--with",
+        r#"{"against": "reference"}"#,
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let rms = report["measurements"][0]["metrics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "null.rms_dbfs")
+        .unwrap()["value"]
+        .as_f64()
+        .unwrap();
+    assert!(rms < -150.0, "{rms}");
+}

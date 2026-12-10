@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyno_analysis::{Limits, Verdict};
 use dyno_host::Plugin;
-use dyno_measure::{Measured, Request, compare, measure, short_name};
+use dyno_measure::{Against, Measured, Request, compare, measure, null_pair, short_name};
 use dyno_report::Report;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,6 +60,21 @@ pub fn one(
     setup: &Setup,
 ) -> Result<Measured, Problem> {
     let mut loaded = open(helper, plugin, sets, setup)?;
+    if let Request::Null(null) = request
+        && null.against == Against::Reference
+    {
+        let reference = reference.ok_or_else(|| Problem::usage("a null against the reference needs --ref"))?;
+        let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
+        return Ok(null_pair(
+            &mut loaded,
+            &short_name(plugin),
+            &mut theirs,
+            &short_name(reference),
+            null,
+            setup.rate,
+            limits,
+        )?);
+    }
     let measured = measure(&mut loaded, &short_name(plugin), request, setup.rate, limits)?;
     Ok(match reference {
         Some(reference) => {

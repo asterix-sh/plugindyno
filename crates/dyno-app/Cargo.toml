@@ -16,6 +16,7 @@ dyno-analysis = { path = "../dyno-analysis" }
 dyno-host.workspace = true
 dyno-measure = { path = "../dyno-measure" }
 dyno-plot = { path = "../dyno-plot" }
+dyno-report = { path = "../dyno-report" }
 dyno-signal = { path = "../dyno-signal" }
 # GPUI with gpui-component's widgets and the Lucide icons. Pre-1.0 and breaking on every release: pinned exactly.
 gpui-kit = "=0.13.0"

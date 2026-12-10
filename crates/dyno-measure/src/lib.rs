@@ -82,7 +82,11 @@ impl Request {
             Request::Curve(_) => "Static curve",
             Request::Timing(_) => "Attack and release",
             Request::Latency(_) => "Latency",
-            Request::Null(_) => "Null",
+            Request::Null(n) => match n.against {
+                Against::Dry => "Null against dry",
+                Against::Itself => "Null against itself",
+                Against::Reference => "Null against the reference",
+            },
             Request::Speed(_) => "Speed",
             Request::Harmonics(_) => "Harmonics",
             Request::Aliasing(_) => "Aliasing",
