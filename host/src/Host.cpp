@@ -453,12 +453,20 @@ juce::AudioProcessorParameter& Host::findParameter (const juce::var& key) const
 static float valueForText (juce::AudioProcessorParameter& param, const juce::String& text)
 {
     const auto value = param.getValueForText (text);
+    const auto at = [&param] (float v) { return param.getText (v, 128).getDoubleValue(); };
+    const auto wanted = text.getDoubleValue();
+    const auto readsBack = [&] (float v)
+    {
+        const auto shown = param.getText (v, 128);
+        return shown.equalsIgnoreCase (text) || ! text.containsAnyOf ("0123456789")
+               || std::abs (shown.getDoubleValue() - wanted) <= 1.0e-3 * juce::jmax (1.0, std::abs (wanted));
+    };
 
-    if (value >= 0.0f && value <= 1.0f)
+    // An Audio Unit's plain number can fall inside 0 to 1 too ("1" for a term that goes up to 20): kept only when
+    // its own text reads back as asked.
+    if (value >= 0.0f && value <= 1.0f && readsBack (value))
         return value;
 
-    const auto wanted = text.getDoubleValue();
-    const auto at = [&param] (float v) { return param.getText (v, 128).getDoubleValue(); };
     const auto rising = at (1.0f) >= at (0.0f);
 
     if (wanted < juce::jmin (at (0.0f), at (1.0f)) || wanted > juce::jmax (at (0.0f), at (1.0f)))
