@@ -115,7 +115,7 @@ pub fn analyse_response(
     let frequencies: Vec<f64> = (0..POINTS)
         .map(|i| from * (to / from).powf(i as f64 / (POINTS - 1) as f64))
         .collect();
-    let magnitude_db = frequencies.iter().map(|&f| db(response_at(f))).collect();
+    let magnitude_db: Vec<f64> = frequencies.iter().map(|&f| db(response_at(f))).collect();
     let phase_deg = frequencies.iter().map(|&f| response_at(f).arg().to_degrees()).collect();
     let group_delay_ms = frequencies.iter().map(|&f| delay_at(f)).collect();
 
@@ -138,9 +138,19 @@ pub fn analyse_response(
 
     let bin = |f: f64| ((f / resolution).round() as usize).clamp(1, h.len() - 1);
     let audible = bin(20f64.max(from))..=bin(20000f64.min(to));
+    // Flat is the level most of the band sits at: the median over log-spaced frequencies, so each octave counts the
+    // same. Measured from 1 kHz instead, a bell at 1 kHz would read as a cut everywhere else.
+    let mut levels: Vec<f64> = frequencies
+        .iter()
+        .zip(&magnitude_db)
+        .filter(|(f, m)| (20.0..=20000.0).contains(*f) && m.is_finite())
+        .map(|(_, &m)| m)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    let flat_db = levels.get(levels.len() / 2).copied().unwrap_or(reference_db);
     if let Some((k, deviation)) = audible
         .clone()
-        .map(|k| (k, bin_db[k] - reference_db))
+        .map(|k| (k, bin_db[k] - flat_db))
         .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
     {
         push(
@@ -149,7 +159,7 @@ pub fn analyse_response(
                 "Largest deviation from flat",
                 deviation,
                 "dB",
-                "the furthest the response strays from its level at 1 kHz, 20 Hz to 20 kHz",
+                "the furthest the response strays from the level most of 20 Hz to 20 kHz sits at (its median)",
             )
             .at(k as f64 * resolution),
         );
@@ -256,6 +266,15 @@ mod tests {
         assert!(metric(&a, "low.minus_3db_hz").is_none() && metric(&a, "high.minus_3db_hz").is_none());
         let peak = a.impulse.iter().fold(0f64, |m, v| m.max(v.abs()));
         assert!((peak - 0.5).abs() < 0.02, "the impulse peaks near the gain, not {peak}");
+    }
+
+    #[test]
+    fn a_bell_reads_as_a_boost_not_a_cut_everywhere_else() {
+        let bell = Biquad::peaking(1000.0, 2.0, 6.0, RATE);
+        let a = through(|x| bell.process(x));
+        let deviation = metric(&a, "response.deviation_db").unwrap();
+        // A touch under 6: the bell's skirts lift the median a little.
+        assert!((deviation - 6.0).abs() < 0.1, "{deviation} dB, not +6");
     }
 
     #[test]

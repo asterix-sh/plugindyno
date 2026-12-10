@@ -51,6 +51,15 @@ impl Biquad {
         )
     }
 
+    pub fn peaking(frequency: f64, q: f64, gain_db: f64, rate: f64) -> Self {
+        let (cos, alpha) = Self::angle(frequency, q, rate);
+        let a = 10f64.powf(gain_db / 40.0);
+        Self::normalised(
+            [1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a],
+            [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a],
+        )
+    }
+
     /// The filter's response at `frequency`.
     pub fn response(&self, frequency: f64, rate: f64) -> Complex64 {
         let z = Complex64::from_polar(1.0, -TAU * frequency / rate);
