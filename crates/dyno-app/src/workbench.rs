@@ -1,30 +1,31 @@
 //! The workbench: tools down the left with the plugin chains under them, the measurement in the middle with its
 //! signal below, its numbers on the right, and the command that gives the same measurement in the status bar.
+//! Everything shown comes from a [`Measured`], so a new kind of measurement needs no code here beyond its tab.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use dyno_analysis::{Limits, Metric, StepAnalysis, Verdict};
+use dyno_analysis::{Limits, Metric, Verdict};
 use dyno_host::{Parameter, Plugin, find_helper};
-use dyno_plot::Scale;
-use dyno_signal::Step;
+use dyno_measure::{Measured, Request, compare, measure};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, prelude::*, px,
 };
 
-use crate::plot::{Fault, LimitLine, PlotData, PlotView, Series, Units};
+use crate::plot::{PlotView, role_colour};
 use crate::theme;
 
 const RATE: f64 = 48000.0;
 const BLOCK: usize = 512;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tool {
     Response,
     Harmonics,
@@ -35,6 +36,12 @@ enum Tool {
     Latency,
     Null,
     Speed,
+}
+
+/// A tab in a tool: a measurement it runs, or one still to be built, with the step of the plan that builds it.
+enum TabKind {
+    Runs(Request),
+    Coming(&'static str, &'static str),
 }
 
 impl Tool {
@@ -78,30 +85,31 @@ impl Tool {
         }
     }
 
-    /// The tool's views, and the step of the plan that builds each one not built yet.
-    fn views(self) -> &'static [(&'static str, Option<&'static str>)] {
+    fn tabs(self) -> Vec<TabKind> {
+        use TabKind::*;
         match self {
-            Tool::Response => &[
-                ("Magnitude", Some("4.1")),
-                ("Phase", Some("4.1")),
-                ("Impulse", Some("4.1")),
+            Tool::Response => vec![Coming("Response", "4.1")],
+            Tool::Harmonics => vec![Coming("Harmonics", "4.2")],
+            Tool::Aliasing => vec![Coming("Aliasing", "4.3")],
+            Tool::Dynamics => vec![
+                Runs(Request::Step(Default::default())),
+                Coming("Static curve", "3.5"),
+                Coming("Attack and release", "3.5"),
             ],
-            Tool::Harmonics => &[
-                ("Spectrum", Some("4.2")),
-                ("Against frequency", Some("4.2")),
-                ("Against level", Some("4.2")),
-            ],
-            Tool::Aliasing => &[("Spectrogram", Some("4.3")), ("Map", Some("4.3"))],
-            Tool::Dynamics => &[
-                ("Level step", None),
-                ("Static curve", Some("3.5")),
-                ("Attack and release", Some("3.5")),
-            ],
-            Tool::Scope => &[("Waves", Some("4.4")), ("X against Y", Some("4.4"))],
-            Tool::Decay => &[("Energy decay", Some("4.7")), ("Waterfall", Some("4.7"))],
-            Tool::Latency => &[("Measured", Some("4.5")), ("Block sizes", Some("4.5"))],
-            Tool::Null => &[("Residue", Some("4.6"))],
-            Tool::Speed => &[("Per block", Some("4.8"))],
+            Tool::Scope => vec![Coming("Scope", "4.4")],
+            Tool::Decay => vec![Coming("Decay", "4.7")],
+            Tool::Latency => vec![Coming("Latency", "4.5")],
+            Tool::Null => vec![Coming("Null", "4.6")],
+            Tool::Speed => vec![Coming("Speed", "4.8")],
+        }
+    }
+}
+
+impl TabKind {
+    fn title(&self) -> &str {
+        match self {
+            TabKind::Runs(r) => r.title(),
+            TabKind::Coming(title, _) => title,
         }
     }
 }
@@ -118,40 +126,20 @@ struct Chain {
     plugins: Vec<Slot>,
 }
 
-/// A's colour (the plugin under test) and B's (the reference), from the theme so both read in light and dark.
-fn chain_colour(index: usize, cx: &gpui_kit::App) -> Hsla {
-    if index == 0 {
-        cx.theme().info
-    } else {
-        cx.theme().muted_foreground
-    }
-}
-
-fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
-    c.a = a;
-    c
-}
-
-struct Outcome {
-    a: StepAnalysis,
-    b: Option<StepAnalysis>,
-    parameters: Vec<Parameter>,
-}
-
 enum State {
-    Idle,
     Running,
-    Done(Box<Outcome>),
+    Done(Box<Measured>),
     Failed(String),
 }
 
 pub struct Workbench {
     tool: Tool,
-    view: usize,
+    tab: HashMap<Tool, usize>,
+    figure: usize,
     side_tab: usize,
     chains: [Chain; 2],
-    step: Step,
-    state: State,
+    results: HashMap<&'static str, State>,
+    parameters: Vec<Parameter>,
     plot: Entity<PlotView>,
 }
 
@@ -176,7 +164,8 @@ impl Workbench {
 
         let mut this = Self {
             tool: Tool::Dynamics,
-            view: 0,
+            tab: HashMap::new(),
+            figure: 0,
             side_tab: 0,
             chains: [
                 Chain {
@@ -190,35 +179,75 @@ impl Workbench {
                     plugins: fixture("DynoComp").into_iter().collect(),
                 },
             ],
-            step: Step::default(),
-            state: State::Idle,
+            results: HashMap::new(),
+            parameters: Vec::new(),
             plot: cx.new(|_| PlotView::new()),
         };
-        this.measure(cx);
+        this.open_current(cx);
         this
     }
 
-    fn measure(&mut self, cx: &mut Context<Self>) {
-        let Some(a) = self.chains[0].plugins.first().map(|s| s.path.clone()) else {
-            self.state = State::Idle;
+    fn current_tab(&self) -> TabKind {
+        let mut tabs = self.tool.tabs();
+        let i = self.tab.get(&self.tool).copied().unwrap_or(0).min(tabs.len() - 1);
+        tabs.swap_remove(i)
+    }
+
+    fn current_request(&self) -> Option<Request> {
+        match self.current_tab() {
+            TabKind::Runs(request) => Some(request),
+            TabKind::Coming(..) => None,
+        }
+    }
+
+    /// Shows what the current tab measured, measuring it first if it has not been.
+    fn open_current(&mut self, cx: &mut Context<Self>) {
+        self.figure = 0;
+        let Some(request) = self.current_request() else { return };
+        match self.results.get(request.kind()) {
+            Some(State::Done(measured)) => {
+                let figure = measured.figures.first().cloned();
+                if let Some(figure) = figure {
+                    self.plot.update(cx, |plot, cx| plot.set(figure, cx));
+                }
+            }
+            Some(State::Running) => {}
+            _ => self.measure(request, cx),
+        }
+        cx.notify();
+    }
+
+    fn measure(&mut self, request: Request, cx: &mut Context<Self>) {
+        let Some(a) = self.chains[0]
+            .plugins
+            .first()
+            .map(|s| (s.name.to_string(), s.path.clone()))
+        else {
             return;
         };
-        let b = self.chains[1].plugins.first().map(|s| s.path.clone());
-        let step = self.step;
-        self.state = State::Running;
+        let b = self.chains[1]
+            .plugins
+            .first()
+            .map(|s| (s.name.to_string(), s.path.clone()));
+        let kind = request.kind();
+        self.results.insert(kind, State::Running);
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { run(&a, b.as_deref(), &step) }).await;
+            let result = cx.background_spawn(async move { run(&a, b.as_ref(), &request) }).await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(outcome) => {
-                        let colours = [chain_colour(0, cx), chain_colour(1, cx)];
-                        let data = picture(&outcome, &this.chains, colours);
-                        this.plot.update(cx, |plot, cx| plot.set(data, cx));
-                        this.state = State::Done(Box::new(outcome));
+                    Ok((measured, parameters)) => {
+                        this.parameters = parameters;
+                        let shown = this.current_request().is_some_and(|r| r.kind() == kind);
+                        if shown && let Some(figure) = measured.figures.get(this.figure).cloned() {
+                            this.plot.update(cx, |plot, cx| plot.set(figure, cx));
+                        }
+                        this.results.insert(kind, State::Done(Box::new(measured)));
                     }
-                    Err(e) => this.state = State::Failed(e),
+                    Err(e) => {
+                        this.results.insert(kind, State::Failed(e));
+                    }
                 }
                 cx.notify();
             })
@@ -227,11 +256,28 @@ impl Workbench {
         .detach();
     }
 
+    fn measured(&self) -> Option<&Measured> {
+        match self.results.get(self.current_request()?.kind())? {
+            State::Done(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn failing(&self, tool: Tool) -> bool {
+        tool.tabs().iter().any(|t| match t {
+            TabKind::Runs(r) => matches!(self.results.get(r.kind()), Some(State::Done(m)) if m.failures() > 0),
+            TabKind::Coming(..) => false,
+        })
+    }
+
     fn command(&self) -> String {
         let name = |chain: &Chain| chain.plugins.first().map(|s| format!("vst3:{}", s.name));
+        let Some(request) = self.current_request() else {
+            return "dyno plugins".into();
+        };
         match (name(&self.chains[0]), name(&self.chains[1])) {
-            (Some(a), Some(b)) => format!("dyno measure step {a} --ref {b} --json"),
-            (Some(a), None) => format!("dyno measure step {a} --json"),
+            (Some(a), Some(b)) => format!("dyno measure {} {a} --ref {b} --json", request.kind()),
+            (Some(a), None) => format!("dyno measure {} {a} --json", request.kind()),
             _ => "dyno plugins".into(),
         }
     }
@@ -276,23 +322,22 @@ impl Workbench {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let fault = cx.theme().warning;
         let tools = SidebarMenu::new().children(Tool::ALL.iter().map(|&tool| {
-            let failing = tool == Tool::Dynamics && self.faults() > 0;
+            let failing = self.failing(tool);
             SidebarMenuItem::new(tool.name())
                 .icon(Icon::new(tool.icon()))
                 .active(self.tool == tool)
                 .suffix(move |_, _| div().when(failing, |d| d.size(px(6.0)).rounded_full().bg(fault)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.tool = tool;
-                    this.view = 0;
-                    cx.notify();
+                    this.open_current(cx);
                 }))
         }));
 
         let chains = SidebarMenu::new().children(self.chains.iter().enumerate().map(|(index, chain)| {
-            let colour_of = chain_colour(index, cx);
+            let colour = chain_colour(index, cx);
             let tag = chain.tag;
             SidebarMenuItem::new(format!("{}  {}", chain.tag, chain.role))
-                .icon(Icon::new(Lucide::Layers).text_color(colour_of))
+                .icon(Icon::new(Lucide::Layers).text_color(colour))
                 .default_open(true)
                 .click_to_open(true)
                 .suffix(move |_, cx| div().text_xs().text_color(cx.theme().muted_foreground).child(tag))
@@ -335,48 +380,52 @@ impl Workbench {
             )
     }
 
-    fn centre(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let views = self.tool.views();
-        let selected = self.view.min(views.len() - 1);
-        let tabs = TabBar::new("views")
+    fn centre(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = self.tool.tabs();
+        let selected = self.tab.get(&self.tool).copied().unwrap_or(0).min(tabs.len() - 1);
+        let tool = self.tool;
+        let bar = TabBar::new("tabs")
             .underline()
             .selected_index(selected)
-            .children(views.iter().enumerate().map(|(i, (name, _))| {
-                Tab::new().label(*name).on_click(cx.listener(move |this, _, _, cx| {
-                    this.view = i;
-                    cx.notify();
-                }))
+            .children(tabs.iter().enumerate().map(|(i, t)| {
+                Tab::new()
+                    .label(t.title().to_owned())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab.insert(tool, i);
+                        this.open_current(cx);
+                    }))
             }));
 
-        let body: AnyElement = match (self.tool, views[selected].1, &self.state) {
-            (_, Some(step), _) => empty(
+        let body: AnyElement = match &tabs[selected] {
+            TabKind::Coming(title, step) => empty(
                 Icon::new(self.tool.icon()),
-                format!("{} is not built yet", views[selected].0),
+                format!("{title} is not built yet"),
                 format!("It comes with step {step} of the plan."),
                 cx,
             ),
-            (_, None, State::Done(_)) => div().size_full().child(self.plot.clone()).into_any_element(),
-            (_, None, State::Running) => empty(Icon::new(Lucide::Gauge), "Measuring…".into(), self.command(), cx),
-            (_, None, State::Failed(e)) => empty(
-                Icon::new(Lucide::CircleAlert),
-                "Could not measure".into(),
-                e.clone(),
-                cx,
-            ),
-            (_, None, State::Idle) => empty(
-                Icon::new(IconName::Plus),
-                "Add a plugin to chain A".into(),
-                "Build the test plugins (ninja -C build/host) to start with two compressors.".into(),
-                cx,
-            ),
+            TabKind::Runs(request) => match (self.chains[0].plugins.is_empty(), self.results.get(request.kind())) {
+                (true, _) => empty(
+                    Icon::new(IconName::Plus),
+                    "Add a plugin to chain A".into(),
+                    "Build the test plugins (ninja -C build/host) to start with two compressors.".into(),
+                    cx,
+                ),
+                (_, Some(State::Done(_))) => div().size_full().child(self.plot.clone()).into_any_element(),
+                (_, Some(State::Failed(e))) => empty(
+                    Icon::new(Lucide::CircleAlert),
+                    "Could not measure".into(),
+                    e.clone(),
+                    cx,
+                ),
+                _ => empty(Icon::new(self.tool.icon()), "Measuring…".into(), self.command(), cx),
+            },
         };
 
-        let _ = window;
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(h_flex().px_3().border_b_1().border_color(cx.theme().border).child(tabs))
+            .child(h_flex().px_3().border_b_1().border_color(cx.theme().border).child(bar))
             .child(
                 v_flex()
                     .flex_1()
@@ -389,11 +438,36 @@ impl Workbench {
     }
 
     fn legend(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let figures = self
+            .measured()
+            .map(|m| m.figures.iter().map(|f| f.title.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let switch = (figures.len() > 1).then(|| {
+            TabBar::new("figures")
+                .segmented()
+                .small()
+                .selected_index(self.figure)
+                .children(figures.iter().enumerate().map(|(i, title)| {
+                    Tab::new()
+                        .label(title.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.figure = i;
+                            let figure = this.measured().and_then(|m| m.figures.get(i).cloned());
+                            if let Some(figure) = figure {
+                                this.plot.update(cx, |plot, cx| plot.set(figure, cx));
+                            }
+                            cx.notify();
+                        }))
+                }))
+        });
+
         h_flex()
             .gap_4()
             .pb_2()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
+            .children(switch)
+            .child(div().flex_1())
             .children(self.chains.iter().enumerate().filter_map(|(index, chain)| {
                 let slot = chain.plugins.first()?;
                 Some(
@@ -412,9 +486,12 @@ impl Workbench {
     }
 
     fn signal_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let chip =
-            |id: &'static str, label: String| Button::new(id).ghost().small().label(label).icon(IconName::ChevronDown);
-        let s = &self.step;
+        let request = self.current_request();
+        let running = request
+            .as_ref()
+            .is_some_and(|r| matches!(self.results.get(r.kind()), Some(State::Running)));
+        let chips = request.as_ref().map(settings_chips).unwrap_or_default();
+
         div().px_3().pb_3().child(
             h_flex()
                 .gap_1()
@@ -423,10 +500,12 @@ impl Workbench {
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().sidebar)
-                .child(chip("tone", format!("{} Hz", s.frequency)))
-                .child(chip("levels", format!("{} → {} dBFS", s.low_db, s.high_db)))
-                .child(chip("hold", format!("Hold {} s", s.hold)))
-                .child(chip("after", format!("After {} s", s.after)))
+                .children(chips.into_iter().enumerate().map(|(i, chip)| {
+                    Button::new(SharedString::from(format!("chip-{i}")))
+                        .ghost()
+                        .small()
+                        .label(chip)
+                }))
                 .child(div().flex_1())
                 .child(
                     div()
@@ -441,17 +520,15 @@ impl Workbench {
                         .small()
                         .icon(Icon::new(Lucide::Play))
                         .label("Measure")
-                        .loading(matches!(self.state, State::Running))
-                        .on_click(cx.listener(|this, _, _, cx| this.measure(cx))),
+                        .loading(running)
+                        .disabled(request.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(request) = this.current_request() {
+                                this.measure(request, cx);
+                            }
+                        })),
                 ),
         )
-    }
-
-    fn faults(&self) -> usize {
-        match &self.state {
-            State::Done(o) => o.a.metrics.iter().filter(|m| m.verdict == Verdict::Fail).count(),
-            _ => 0,
-        }
     }
 
     fn numbers(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -467,9 +544,9 @@ impl Workbench {
                 cx.notify();
             })));
 
-        let body: AnyElement = match (&self.state, self.side_tab) {
-            (State::Done(o), 0) => self.metric_list(o, cx).into_any_element(),
-            (State::Done(o), _) => parameter_list(&o.parameters, cx).into_any_element(),
+        let body: AnyElement = match (self.measured(), self.side_tab) {
+            (Some(m), 0) => metric_list(m, cx).into_any_element(),
+            (_, 1) if !self.parameters.is_empty() => parameter_list(&self.parameters, cx).into_any_element(),
             _ => div()
                 .p_3()
                 .text_xs()
@@ -488,150 +565,18 @@ impl Workbench {
             .child(div().id("numbers").flex_1().overflow_y_scroll().child(body))
     }
 
-    fn metric_list(&self, o: &Outcome, cx: &mut Context<Self>) -> impl IntoElement {
-        let faults = o.a.metrics.iter().filter(|m| m.verdict == Verdict::Fail).count();
-        let b_faults =
-            o.b.as_ref()
-                .map(|b| b.metrics.iter().filter(|m| m.verdict == Verdict::Fail).count());
-
-        let summary = if faults > 0 {
-            v_flex()
-                .m_3()
-                .p_3()
-                .gap_1()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(with_alpha(cx.theme().warning, 0.4))
-                .bg(with_alpha(cx.theme().warning, 0.08))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().warning)
-                        .child(format!("A fails {faults} of its limits")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(match b_faults {
-                            Some(0) => "B, the reference, passes all of its own.",
-                            Some(_) => "B, the reference, fails some of its own too.",
-                            None => "No reference to compare with.",
-                        }),
-                )
-        } else {
-            v_flex()
-                .m_3()
-                .p_3()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("A passes all of its limits"),
-                )
-        };
-
-        let b_value = |id: &str| {
-            o.b.as_ref()
-                .and_then(|b| b.metrics.iter().find(|m| m.id == id))
-                .map(|m| m.value)
-        };
-        let mut sections: Vec<(&str, Vec<&Metric>)> = vec![
-            ("Failed", vec![]),
-            ("Near its limit", vec![]),
-            ("Passed", vec![]),
-            ("Measured", vec![]),
-        ];
-        for m in &o.a.metrics {
-            let i = match m.verdict {
-                Verdict::Fail => 0,
-                Verdict::Near => 1,
-                Verdict::Pass => 2,
-                Verdict::Info => 3,
-            };
-            sections[i].1.push(m);
-        }
-
-        v_flex()
-            .pb_3()
-            .child(summary)
-            .children(
-                sections
-                    .into_iter()
-                    .filter(|(_, ms)| !ms.is_empty())
-                    .map(|(title, ms)| {
-                        v_flex()
-                            .child(
-                                h_flex()
-                                    .px_3()
-                                    .pt_3()
-                                    .pb_1()
-                                    .gap_2()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(Icon::new(IconName::ChevronDown).xsmall())
-                                    .child(title.to_uppercase())
-                                    .child(ms.len().to_string()),
-                            )
-                            .children(ms.into_iter().map(|m| {
-                                let (fault, hover, quiet) =
-                                    (cx.theme().warning, cx.theme().accent, cx.theme().muted_foreground);
-                                let fail = m.verdict == Verdict::Fail;
-                                let limit = m
-                                    .limit
-                                    .as_ref()
-                                    .and_then(|l| l.max)
-                                    .map(|max| format!("≤ {max:.1}"))
-                                    .unwrap_or_default();
-                                h_flex()
-                                    .px_3()
-                                    .py(px(3.0))
-                                    .gap_2()
-                                    .text_xs()
-                                    .hover(move |s| s.bg(hover))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .when(fail, |d| d.text_color(fault))
-                                            .child(friendly(&m.id).to_string()),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(64.0))
-                                            .text_right()
-                                            .text_color(if fail { fault } else { cx.theme().foreground })
-                                            .child(value(m.value, &m.unit)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(64.0))
-                                            .text_right()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(b_value(&m.id).map(|v| value(v, &m.unit)).unwrap_or_default()),
-                                    )
-                                    .child(div().w(px(36.0)).text_right().text_color(quiet).child(limit))
-                            }))
-                    }),
-            )
-    }
-
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = match &self.state {
-            State::Idle => "Nothing to measure".to_string(),
-            State::Running => "Measuring".to_string(),
-            State::Done(_) => match self.faults() {
+        let state = match self.current_request().and_then(|r| self.results.get(r.kind())) {
+            None => "Nothing measured".to_string(),
+            Some(State::Running) => "Measuring".to_string(),
+            Some(State::Done(m)) => match m.failures() {
                 0 => "A passes".to_string(),
+                1 => "A: 1 fault".to_string(),
                 n => format!("A: {n} faults"),
             },
-            State::Failed(_) => "Could not measure".to_string(),
+            Some(State::Failed(_)) => "Could not measure".to_string(),
         };
+        let command = self.command();
         StatusBar::new()
             .left(
                 h_flex()
@@ -646,20 +591,27 @@ impl Workbench {
                     .gap_2()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(div().font_family("Menlo").child(self.command()))
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(command.clone()),
+                    )
                     .child(
                         Button::new("copy")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(Lucide::Copy))
-                            .tooltip("Copy as command"),
+                            .tooltip("Copy as command")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(command.clone()))
+                            }),
                     ),
             )
     }
 }
 
 impl Render for Workbench {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -670,11 +622,47 @@ impl Render for Workbench {
                     .flex_1()
                     .min_h_0()
                     .child(self.sidebar(cx))
-                    .child(self.centre(window, cx))
+                    .child(self.centre(cx))
                     .child(self.numbers(cx)),
             )
             .child(self.status_bar(cx))
     }
+}
+
+/// A's colour (the plugin under test) and B's (the reference), as the plot draws them.
+fn chain_colour(index: usize, cx: &App) -> Hsla {
+    role_colour(
+        if index == 0 {
+            dyno_plot::Role::Plugin
+        } else {
+            dyno_plot::Role::Reference
+        },
+        0,
+        cx.theme(),
+    )
+}
+
+fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
+    c.a = a;
+    c
+}
+
+/// A request's settings as short chips: "frequency 1000", "low db -30".
+fn settings_chips(request: &Request) -> Vec<String> {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(request) else {
+        return vec![];
+    };
+    fields
+        .into_iter()
+        .filter(|(k, _)| k != "kind")
+        .map(|(k, v)| {
+            let value = match v {
+                serde_json::Value::Number(n) => n.as_f64().map_or(n.to_string(), |f| format!("{f}")),
+                other => other.to_string().trim_matches('"').to_owned(),
+            };
+            format!("{} {value}", k.replace('_', " "))
+        })
+        .collect()
 }
 
 fn empty(icon: Icon, title: String, detail: String, cx: &mut Context<Workbench>) -> AnyElement {
@@ -687,6 +675,135 @@ fn empty(icon: Icon, title: String, detail: String, cx: &mut Context<Workbench>)
         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(detail))
         .into_any_element()
+}
+
+fn metric_list(o: &Measured, cx: &mut Context<Workbench>) -> impl IntoElement {
+    let faults = o.failures();
+    let warning = cx.theme().warning;
+    let summary = if faults > 0 {
+        v_flex()
+            .m_3()
+            .p_3()
+            .gap_1()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(with_alpha(warning, 0.4))
+            .bg(with_alpha(warning, 0.08))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(warning)
+                    .child(match faults {
+                        1 => "A fails 1 of its limits".to_string(),
+                        n => format!("A fails {n} of its limits"),
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(match &o.reference {
+                        Some(b) => format!("Beside {b}, the reference."),
+                        None => "No reference to compare with.".into(),
+                    }),
+            )
+    } else {
+        v_flex()
+            .m_3()
+            .p_3()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("A passes all of its limits"),
+            )
+    };
+
+    let mut sections: Vec<(&str, Vec<&Metric>)> = vec![
+        ("Failed", vec![]),
+        ("Near its limit", vec![]),
+        ("Passed", vec![]),
+        ("Measured", vec![]),
+    ];
+    for m in &o.metrics {
+        let i = match m.verdict {
+            Verdict::Fail => 0,
+            Verdict::Near => 1,
+            Verdict::Pass => 2,
+            Verdict::Info => 3,
+        };
+        sections[i].1.push(m);
+    }
+
+    v_flex().pb_3().child(summary).children(
+        sections
+            .into_iter()
+            .filter(|(_, ms)| !ms.is_empty())
+            .map(|(title, ms)| {
+                v_flex()
+                    .child(
+                        h_flex()
+                            .px_3()
+                            .pt_3()
+                            .pb_1()
+                            .gap_2()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Icon::new(IconName::ChevronDown).xsmall())
+                            .child(title.to_uppercase())
+                            .child(ms.len().to_string()),
+                    )
+                    .children(ms.into_iter().map(|m| {
+                        let (hover, quiet, ink) =
+                            (cx.theme().accent, cx.theme().muted_foreground, cx.theme().foreground);
+                        let fail = m.verdict == Verdict::Fail;
+                        let limit = m.limit.as_ref().map(limit_text).unwrap_or_default();
+                        h_flex()
+                            .px_3()
+                            .py(px(3.0))
+                            .gap_2()
+                            .text_xs()
+                            .hover(move |s| s.bg(hover))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(fail, |d| d.text_color(warning))
+                                    .child(m.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(64.0))
+                                    .text_right()
+                                    .text_color(if fail { warning } else { ink })
+                                    .child(value(m.value, &m.unit)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(64.0))
+                                    .text_right()
+                                    .text_color(quiet)
+                                    .child(m.reference.map(|v| value(v, &m.unit)).unwrap_or_default()),
+                            )
+                            .child(div().w(px(40.0)).text_right().text_color(quiet).child(limit))
+                    }))
+            }),
+    )
+}
+
+fn limit_text(l: &dyno_analysis::Limit) -> String {
+    match (l.min, l.max) {
+        (Some(lo), Some(hi)) => format!("{lo:.1}–{hi:.1}"),
+        (None, Some(hi)) => format!("≤ {hi:.1}"),
+        (Some(lo), None) => format!("≥ {lo:.1}"),
+        (None, None) => String::new(),
+    }
 }
 
 fn parameter_list(parameters: &[Parameter], cx: &mut Context<Workbench>) -> impl IntoElement {
@@ -709,131 +826,25 @@ fn value(v: f64, unit: &str) -> String {
     }
 }
 
-fn friendly(id: &str) -> &str {
-    match id {
-        "attack.change_db" => "Reduction",
-        "release.change_db" => "Release, how far back",
-        "release.recovery_db" => "Comes back to",
-        "attack.time_ms" => "Attack, 63 %",
-        "attack.rise_ms" => "Attack, 10 to 90 %",
-        "attack.overshoot_db" => "Attack overshoot",
-        "attack.settle_ms" => "Attack settles in",
-        "attack.reversals" => "Attack reversals",
-        "release.time_ms" => "Release, 63 %",
-        "release.rise_ms" => "Release, 10 to 90 %",
-        "release.overshoot_db" => "Release overshoot",
-        "release.undershoot_db" => "Release dip",
-        "release.settle_ms" => "Release settles in",
-        "release.reversals" => "Release reversals",
-        other => other,
-    }
-}
-
-/// Loads A (and B), measures the level step through each, and reads A's parameters.
-fn run(a: &Path, b: Option<&Path>, step: &Step) -> Result<Outcome, String> {
+/// Loads A (and B), runs the measurement on each, lays B over A, and reads A's parameters.
+fn run(
+    a: &(String, PathBuf),
+    b: Option<&(String, PathBuf)>,
+    request: &Request,
+) -> Result<(Measured, Vec<Parameter>), String> {
     let helper = find_helper().ok_or("dyno-host is not built: run ninja -C build/host")?;
-    let one = |path: &Path| -> Result<(StepAnalysis, Vec<Parameter>), String> {
+    let one = |(name, path): &(String, PathBuf)| -> Result<(Measured, Vec<Parameter>), String> {
         let mut plugin = Plugin::load(&helper, &path.display().to_string(), RATE, BLOCK).map_err(|e| e.to_string())?;
         plugin.prepare(RATE, BLOCK, 2, false).map_err(|e| e.to_string())?;
         plugin.warm_up().map_err(|e| e.to_string())?;
         let (_, parameters) = plugin.describe().map_err(|e| e.to_string())?;
-        let analysis = dyno_measure::step(&mut plugin, step, RATE, &Limits::new()).map_err(|e| e.to_string())?;
-        Ok((analysis, parameters))
+        let measured = measure(&mut plugin, name, request, RATE, &Limits::new()).map_err(|e| e.to_string())?;
+        Ok((measured, parameters))
     };
-    let (a, parameters) = one(a)?;
-    let b = b.map(one).transpose()?.map(|(analysis, _)| analysis);
-    Ok(Outcome { a, b, parameters })
-}
-
-/// The gain envelopes, A's limits and A's faults, as a plot.
-fn picture(o: &Outcome, chains: &[Chain; 2], colours: [Hsla; 2]) -> PlotData {
-    let series = |a: &StepAnalysis, chain: &Chain, colour: Hsla, width: f32| {
-        let xs = (0..a.envelope.len())
-            .map(|i| a.envelope_start + i as f64 * a.envelope_step)
-            .collect();
-        let name = chain.plugins.first().map_or(chain.tag.into(), |s| s.name.clone());
-        Series {
-            name,
-            colour,
-            width,
-            xs,
-            ys: a.envelope.clone(),
-        }
+    let (measured, parameters) = one(a)?;
+    let measured = match b.map(one).transpose()? {
+        Some((reference, _)) => compare(measured, &reference),
+        None => measured,
     };
-
-    let a = &o.a;
-    let mut all = vec![series(a, &chains[0], colours[0], 2.0)];
-    if let Some(b) = &o.b {
-        all.push(series(b, &chains[1], colours[1], 1.5));
-    }
-
-    let low = a
-        .envelope
-        .iter()
-        .chain(o.b.iter().flat_map(|b| b.envelope.iter()))
-        .copied()
-        .filter(|v| v.is_finite())
-        .fold(0.0, f64::min);
-    let end = a.envelope.len() as f64 * a.envelope_step;
-    let envelope_at = |t: f64| {
-        a.envelope
-            .get(((t - a.envelope_start) / a.envelope_step).round() as usize)
-            .copied()
-            .unwrap_or(f64::NAN)
-    };
-    let metric = |id: &str| a.metrics.iter().find(|m| m.id == id);
-
-    let mut limits = Vec::new();
-    let attack_sign = (a.hold_db - a.before_db).signum();
-    if let Some(max) = metric("attack.overshoot_db").and_then(|m| m.limit.as_ref()?.max) {
-        limits.push(LimitLine {
-            y: a.hold_db + attack_sign * max,
-            from: a.up,
-            to: a.down,
-        });
-    }
-    if let Some(max) = metric("release.undershoot_db").and_then(|m| m.limit.as_ref()?.max) {
-        limits.push(LimitLine {
-            y: a.hold_db + attack_sign * max,
-            from: a.down,
-            to: end,
-        });
-    }
-
-    let faults = a
-        .metrics
-        .iter()
-        .filter(|m| m.verdict == Verdict::Fail)
-        .filter_map(|m| {
-            let at = m.at?;
-            let limit = m
-                .limit
-                .as_ref()
-                .and_then(|l| l.max)
-                .map(|l| format!(", limit {l:.1}"))
-                .unwrap_or_default();
-            Some(Fault {
-                x: at,
-                y: envelope_at(at),
-                label: format!("{} {:.1} {}{limit}", friendly(&m.id), m.value, m.unit).into(),
-            })
-        })
-        .collect();
-
-    PlotData {
-        series: all,
-        limits,
-        faults,
-        x: Scale::Linear { min: 0.0, max: end },
-        view: Scale::Linear {
-            min: (a.up - 0.1).max(0.0),
-            max: (a.down + 0.45).min(end),
-        },
-        y: Scale::Linear {
-            min: (low - 3.0).floor(),
-            max: 3.0,
-        },
-        x_units: Units::Seconds,
-        y_unit: "dB",
-    }
+    Ok((measured, parameters))
 }

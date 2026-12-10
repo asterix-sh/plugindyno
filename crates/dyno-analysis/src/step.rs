@@ -81,18 +81,21 @@ pub fn analyse_step(
 
     push(Metric::new(
         "attack.change_db",
+        "Gain change on the attack",
         change_attack,
         "dB",
         "how far the gain moved when the level rose",
     ));
     push(Metric::new(
         "release.change_db",
+        "Gain change on the release",
         change_release,
         "dB",
         "how far the gain moved back when the level fell",
     ));
     push(Metric::new(
         "release.recovery_db",
+        "Comes back to",
         after_db - before_db,
         "dB",
         "where the gain came back to, against where it started",
@@ -113,6 +116,7 @@ pub fn analyse_step(
         if let Some(t) = ms(crossing(1.0 - (-1f64).exp())) {
             push(Metric::new(
                 &format!("{name}.time_ms"),
+                &format!("{} time, 63 %", title(name)),
                 t,
                 "ms",
                 "time to 63 percent of the change",
@@ -121,6 +125,7 @@ pub fn analyse_step(
         if let (Some(a), Some(b)) = (ms(crossing(0.1)), ms(crossing(0.9))) {
             push(Metric::new(
                 &format!("{name}.rise_ms"),
+                &format!("{}, 10 to 90 %", title(name)),
                 b - a,
                 "ms",
                 "time from 10 to 90 percent of the change",
@@ -132,6 +137,7 @@ pub fn analyse_step(
         push(
             Metric::new(
                 &format!("{name}.overshoot_db"),
+                &format!("{} overshoot", title(name)),
                 beyond.max(0.0),
                 "dB",
                 "how far it went past where it settled",
@@ -145,6 +151,7 @@ pub fn analyse_step(
             push(
                 Metric::new(
                     "release.undershoot_db",
+                    "Release dip",
                     wrong.max(0.0),
                     "dB",
                     "how far it first went the wrong way",
@@ -157,6 +164,7 @@ pub fn analyse_step(
         let settle = last_unsettled.map_or(0.0, |n| (n + 1 - range.start) as f64 / rate * 1000.0);
         push(Metric::new(
             &format!("{name}.settle_ms"),
+            &format!("{} settles in", title(name)),
             settle,
             "ms",
             "time until it stays within 0.5 dB",
@@ -164,6 +172,7 @@ pub fn analyse_step(
 
         push(Metric::new(
             &format!("{name}.reversals"),
+            &format!("{} reversals", title(name)),
             reversals(&gain[range.clone()], p) as f64,
             "",
             "times it changed direction by more than 0.25 dB",
@@ -185,6 +194,10 @@ pub fn analyse_step(
         hold_db,
         after_db,
     }
+}
+
+fn title(part: &str) -> &'static str {
+    if part == "attack" { "Attack" } else { "Release" }
 }
 
 fn median(values: &[f64]) -> f64 {

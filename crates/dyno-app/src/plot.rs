@@ -1,66 +1,44 @@
-//! A plot of curves over one axis, drawn from dyno-plot's model: linear or log axes, any number of series, limit
-//! lines, and faults marked where they happened. Scroll to zoom, drag to pan, double-click to see it all, and a
-//! cursor that reads every series where it stands.
+//! Draws a measurement's [`Figure`]: lines or bars over linear or log axes, a heat map, limits dashed, and what is out
+//! of its limits marked in amber where it happened. Scroll to zoom, drag to pan, double-click to see it all, and a
+//! cursor that reads every curve where it stands. Colours come from the theme by what each curve is.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use dyno_plot::{Scale, thin};
-use gpui_kit::component::ActiveTheme;
+use dyno_plot::{AxisKind, Figure, Role, Scale, thin};
+use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::{
-    App, Bounds, ContentMask, Context, Hsla as Colour, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled, TextAlign,
-    TextRun, Window, canvas, div, fill, font, point, prelude::*, px, size,
+    App, Bounds, ContentMask, Context, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
+    PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled, TextAlign, TextRun, Window,
+    canvas, div, fill, font, point, prelude::*, px, size,
 };
 
-const MARGIN_LEFT: f32 = 52.0;
+const MARGIN_LEFT: f32 = 56.0;
 const MARGIN_BOTTOM: f32 = 24.0;
-const MARGIN_TOP: f32 = 12.0;
+const MARGIN_TOP: f32 = 22.0;
 const MARGIN_RIGHT: f32 = 16.0;
 const LABEL_SIZE: f32 = 11.0;
 
-pub struct Series {
-    pub name: SharedString,
-    pub colour: Colour,
-    pub width: f32,
-    pub xs: Vec<f64>,
-    pub ys: Vec<f64>,
-}
-
-/// A horizontal line that marks a limit.
-pub struct LimitLine {
-    pub y: f64,
-    pub from: f64,
-    pub to: f64,
-}
-
-/// A fault, drawn where it happened with what it was.
-pub struct Fault {
-    pub x: f64,
-    pub y: f64,
-    pub label: SharedString,
-}
-
-#[derive(Clone, Copy)]
-pub enum Units {
-    Seconds,
-}
-
-pub struct PlotData {
-    pub series: Vec<Series>,
-    pub limits: Vec<LimitLine>,
-    pub faults: Vec<Fault>,
-    /// Everything there is: the furthest a view can zoom out.
-    pub x: Scale,
-    /// What is shown first.
-    pub view: Scale,
-    pub y: Scale,
-    pub x_units: Units,
-    pub y_unit: &'static str,
+/// The colour of a curve by what it is. Parts (harmonics, bands) take turns through a few.
+pub fn role_colour(role: Role, index: usize, theme: &Theme) -> Hsla {
+    match role {
+        Role::Plugin => theme.info,
+        Role::Reference => theme.muted_foreground,
+        Role::Input => {
+            let mut c = theme.foreground;
+            c.a = 0.35;
+            c
+        }
+        Role::Difference => theme.success,
+        Role::Part => {
+            const PARTS: [u32; 6] = [0x5b97c9, 0x6fa86a, 0xb66dff, 0x40b0a6, 0xdc267f, 0x9aa0a6];
+            gpui_kit::rgb(PARTS[index % PARTS.len()]).into()
+        }
+    }
 }
 
 pub struct PlotView {
-    data: Option<Rc<PlotData>>,
+    figure: Option<Rc<Figure>>,
     view: Scale,
     cursor: Option<Point<Pixels>>,
     drag: Option<(Pixels, Scale)>,
@@ -70,7 +48,7 @@ pub struct PlotView {
 impl PlotView {
     pub fn new() -> Self {
         Self {
-            data: None,
+            figure: None,
             view: Scale::Linear { min: 0.0, max: 1.0 },
             cursor: None,
             drag: None,
@@ -78,14 +56,21 @@ impl PlotView {
         }
     }
 
-    pub fn set(&mut self, data: PlotData, cx: &mut Context<Self>) {
-        self.view = data.view;
-        self.data = Some(Rc::new(data));
+    /// Shows `figure`, keeping the zoom when it is the same picture measured again.
+    pub fn set(&mut self, figure: Figure, cx: &mut Context<Self>) {
+        let same = self
+            .figure
+            .as_ref()
+            .is_some_and(|f| f.id == figure.id && f.x.kind == figure.x.kind);
+        if !same {
+            self.view = figure.x.view_scale();
+        }
+        self.figure = Some(Rc::new(figure));
         cx.notify();
     }
 
     fn full(&self) -> Scale {
-        self.data.as_ref().map_or(self.view, |d| d.x)
+        self.figure.as_ref().map_or(self.view, |f| f.x.scale())
     }
 
     /// Keeps a view inside the data and no wider than it.
@@ -147,7 +132,7 @@ impl PlotView {
 
 impl Render for PlotView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let data = self.data.clone();
+        let figure = self.figure.clone();
         let (view, cursor) = (self.view, self.cursor);
         let area = Rc::clone(&self.area);
 
@@ -158,8 +143,8 @@ impl Render for PlotView {
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, cx| {
-                        if let Some(data) = data {
-                            paint(bounds, &data, view, cursor, &area, window, cx);
+                        if let Some(figure) = figure {
+                            paint(bounds, &figure, view, cursor, &area, window, cx);
                         }
                     },
                 )
@@ -178,15 +163,31 @@ impl Render for PlotView {
     }
 }
 
+fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
+    c.a *= a;
+    c
+}
+
+/// A value on an axis as text: frequencies as 20 and 2k, others with the axis's unit.
+fn format_value(value: f64, unit: &str, digits: usize) -> String {
+    match unit {
+        "Hz" if value >= 1000.0 => format!("{:.*} kHz", digits.max(1), value / 1000.0),
+        "Hz" => format!("{value:.digits$} Hz"),
+        "" => format!("{value:.digits$}"),
+        unit => format!("{value:.digits$} {unit}"),
+    }
+}
+
 fn paint(
     bounds: Bounds<Pixels>,
-    data: &PlotData,
+    figure: &Figure,
     view: Scale,
     cursor: Option<Point<Pixels>>,
     area_cell: &Cell<Option<Bounds<Pixels>>>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let theme = cx.theme().clone();
     let area = Bounds {
         origin: point(bounds.origin.x + px(MARGIN_LEFT), bounds.origin.y + px(MARGIN_TOP)),
         size: size(
@@ -198,69 +199,126 @@ fn paint(
 
     let (left, top) = (f32::from(area.origin.x), f32::from(area.origin.y));
     let (width, height) = (f32::from(area.size.width), f32::from(area.size.height));
-    let y = data.y;
+    let y = figure.y.scale();
     let to_x = |v: f64| left + view.to_unit(v) as f32 * width;
-    let to_y = |v: f64| top + (1.0 - y.to_unit(v) as f32) * height;
+    let to_y = |v: f64| top + (1.0 - y.to_unit(v).clamp(-0.05, 1.05) as f32) * height;
 
-    let (grid, label_colour, ink, fault) = {
-        let t = cx.theme();
-        (t.border, t.muted_foreground, t.foreground, t.warning)
+    let (grid, quiet, ink, fault) = (theme.border, theme.muted_foreground, theme.foreground, theme.warning);
+    let minor = with_alpha(grid, 0.5);
+
+    // The axes' names, quietly, in the corners.
+    let y_title = if figure.y.unit.is_empty() {
+        figure.y.label.clone()
+    } else {
+        format!("{} ({})", figure.y.label, figure.y.unit)
     };
-    let mut minor = grid;
-    minor.a *= 0.5;
+    label(
+        &y_title,
+        point(px(left), px(top - 18.0)),
+        TextAlign::Left,
+        quiet,
+        window,
+        cx,
+    );
 
-    let x_ticks = match data.x_units {
-        Units::Seconds => view.ticks(8),
+    if let Some(heat) = &figure.heat {
+        paint_heat(heat, &view, &y, area, &theme, window);
+    }
+
+    let x_ticks = match figure.x.kind {
+        AxisKind::Log => view.ticks(0),
+        AxisKind::Linear => view.ticks(8),
     };
     for tick in x_ticks {
         let x = to_x(tick.value);
         let line = Bounds::new(point(px(x), area.origin.y), size(px(1.0), area.size.height));
         window.paint_quad(fill(line, if tick.major { grid } else { minor }));
         if tick.major {
-            let text = match data.x_units {
-                Units::Seconds => format!("{} s", tick.label),
+            let text = match figure.x.kind {
+                AxisKind::Log => tick.label.clone(),
+                AxisKind::Linear if figure.x.unit.is_empty() => tick.label.clone(),
+                AxisKind::Linear => format!("{} {}", tick.label, figure.x.unit),
             };
             let at = point(px(x), area.origin.y + area.size.height + px(6.0));
-            label(&text, at, TextAlign::Center, label_colour, window, cx);
+            label(&text, at, TextAlign::Center, quiet, window, cx);
         }
     }
-    for tick in y.ticks(6) {
+    let y_ticks = match figure.y.kind {
+        AxisKind::Log => y.ticks(0),
+        AxisKind::Linear => y.ticks(6),
+    };
+    for tick in y_ticks.into_iter().filter(|t| t.major) {
         let yy = to_y(tick.value);
         window.paint_quad(fill(
             Bounds::new(point(area.origin.x, px(yy)), size(area.size.width, px(1.0))),
             grid,
         ));
-        let text = format!("{} {}", tick.label, data.y_unit);
         label(
-            &text,
+            &tick.label,
             point(area.origin.x - px(8.0), px(yy - 7.0)),
             TextAlign::Right,
-            label_colour,
+            quiet,
             window,
             cx,
         );
     }
 
+    let mut part_index = 0;
+    let colours: Vec<Hsla> = figure
+        .traces
+        .iter()
+        .map(|t| {
+            let c = role_colour(t.role, part_index, &theme);
+            if t.role == Role::Part {
+                part_index += 1;
+            }
+            c
+        })
+        .collect();
+
     window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-        for limit in &data.limits {
+        for limit in &figure.limits {
             let (x0, x1, yy) = (to_x(limit.from), to_x(limit.to), to_y(limit.y));
             let mut dashes = PathBuilder::stroke(px(1.0)).dash_array(&[px(3.0), px(4.0)]);
             dashes.move_to(point(px(x0), px(yy)));
             dashes.line_to(point(px(x1), px(yy)));
             if let Ok(path) = dashes.build() {
-                let mut c = fault;
-                c.a = 0.7;
-                window.paint_path(path, c);
+                window.paint_path(path, with_alpha(fault, 0.7));
             }
         }
 
-        for series in data.series.iter().rev() {
-            let thinned = thin(&series.xs, &series.ys, &view, width.ceil() as usize);
-            let mut path = PathBuilder::stroke(px(series.width));
-            for (i, c) in thinned.iter().enumerate() {
+        // The plugin's own curve last, on top.
+        let mut order: Vec<usize> = (0..figure.traces.len()).collect();
+        order.sort_by_key(|&i| figure.traces[i].role == Role::Plugin);
+
+        for i in order {
+            let trace = &figure.traces[i];
+            let colour = colours[i];
+            if figure.bars {
+                let bar = (width / trace.xs.len().max(1) as f32 * 0.5).clamp(2.0, 14.0);
+                let base = to_y(y.min());
+                for (&bx, &by) in trace.xs.iter().zip(&trace.ys).filter(|(_, v)| v.is_finite()) {
+                    let (x, top_y) = (to_x(bx), to_y(by));
+                    let rect = Bounds::new(
+                        point(px(x - bar / 2.0), px(top_y)),
+                        size(px(bar), px((base - top_y).max(1.0))),
+                    );
+                    window.paint_quad(fill(rect, colour));
+                }
+                continue;
+            }
+
+            let stroke = match trace.role {
+                Role::Plugin => 2.0,
+                Role::Input => 1.0,
+                _ => 1.5,
+            };
+            let thinned = thin(&trace.xs, &trace.ys, &view, width.ceil() as usize);
+            let mut path = PathBuilder::stroke(px(stroke));
+            for (n, c) in thinned.iter().enumerate() {
                 let x = px(left + c.x as f32);
                 let first = point(x, px(to_y(c.first)));
-                if i == 0 {
+                if n == 0 {
                     path.move_to(first);
                 } else {
                     path.line_to(first);
@@ -272,35 +330,38 @@ fn paint(
                 path.line_to(point(x, px(to_y(c.last))));
             }
             if let Ok(path) = path.build() {
-                window.paint_path(path, series.colour);
+                window.paint_path(path, colour);
             }
         }
     });
 
-    for f in &data.faults {
-        let (x, yy) = (to_x(f.x), to_y(f.y));
+    for m in &figure.marks {
+        let (x, yy) = (to_x(m.x), to_y(m.y));
         if x < left || x > left + width {
             continue;
         }
-        let mut halo = fault;
-        halo.a = 0.25;
+        let colour = if m.fault { fault } else { ink };
         window.paint_quad(
             fill(
                 Bounds::centered_at(point(px(x), px(yy)), size(px(12.0), px(12.0))),
-                halo,
+                with_alpha(colour, 0.25),
             )
             .corner_radii(px(6.0)),
         );
         window.paint_quad(
-            fill(Bounds::centered_at(point(px(x), px(yy)), size(px(7.0), px(7.0))), fault).corner_radii(px(3.5)),
+            fill(
+                Bounds::centered_at(point(px(x), px(yy)), size(px(7.0), px(7.0))),
+                colour,
+            )
+            .corner_radii(px(3.5)),
         );
         let flip = x > left + width * 0.7;
         let at = point(px(if flip { x - 12.0 } else { x + 12.0 }), px(yy + 6.0));
         label(
-            &f.label,
+            &m.label,
             at,
             if flip { TextAlign::Right } else { TextAlign::Left },
-            fault,
+            colour,
             window,
             cx,
         );
@@ -309,21 +370,17 @@ fn paint(
     if let Some(cursor) = cursor.filter(|c| area.contains(c)) {
         let at = view.from_unit(f64::from((f32::from(cursor.x) - left) / width));
         let x = to_x(at);
-        let mut line = ink;
-        line.a = 0.25;
         window.paint_quad(fill(
             Bounds::new(point(px(x), area.origin.y), size(px(1.0), area.size.height)),
-            line,
+            with_alpha(ink, 0.25),
         ));
 
-        let mut readout = match data.x_units {
-            Units::Seconds => format!("{at:.4} s"),
-        };
-        for series in &data.series {
-            if let Some((sx, sy)) = nearest(&series.xs, &series.ys, at) {
+        let mut readout = format_value(at, &figure.x.unit, if figure.x.unit == "s" { 4 } else { 1 });
+        for (trace, colour) in figure.traces.iter().zip(&colours).take(6) {
+            if let Some((sx, sy)) = nearest(&trace.xs, &trace.ys, at) {
                 let dot = Bounds::centered_at(point(px(to_x(sx)), px(to_y(sy))), size(px(6.0), px(6.0)));
-                window.paint_quad(fill(dot, series.colour).corner_radii(px(3.0)));
-                readout.push_str(&format!("    {} {:+.2} {}", series.name, sy, data.y_unit));
+                window.paint_quad(fill(dot, *colour).corner_radii(px(3.0)));
+                readout.push_str(&format!("    {} {}", trace.name, format_value(sy, &figure.y.unit, 2)));
             }
         }
         let flip = x > left + width * 0.6;
@@ -339,6 +396,70 @@ fn paint(
     }
 }
 
+/// Each cell coloured from the panel's own colour, through blue, to amber at the top of its range.
+fn paint_heat(
+    heat: &dyno_plot::Heat,
+    view: &Scale,
+    y: &Scale,
+    area: Bounds<Pixels>,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let (left, top) = (f32::from(area.origin.x), f32::from(area.origin.y));
+    let (width, height) = (f32::from(area.size.width), f32::from(area.size.height));
+    let edges = |values: &[f64], scale: &Scale, i: usize| -> (f64, f64) {
+        let here = scale.to_unit(values[i]);
+        let before = if i > 0 {
+            (here + scale.to_unit(values[i - 1])) / 2.0
+        } else {
+            here - (scale.to_unit(values[(i + 1).min(values.len() - 1)]) - here) / 2.0
+        };
+        let after = if i + 1 < values.len() {
+            (here + scale.to_unit(values[i + 1])) / 2.0
+        } else {
+            here + (here - before)
+        };
+        (before, after)
+    };
+    let (low, high) = (theme.sidebar, theme.warning);
+    let mid = theme.info;
+    for (row, _) in heat.ys.iter().enumerate() {
+        let (y0, y1) = edges(&heat.ys, y, row);
+        for (column, _) in heat.xs.iter().enumerate() {
+            let value = heat.values[row * heat.xs.len() + column];
+            if !value.is_finite() {
+                continue;
+            }
+            let (x0, x1) = edges(&heat.xs, view, column);
+            let t = ((value - heat.min) / (heat.max - heat.min)).clamp(0.0, 1.0) as f32;
+            let colour = if t < 0.5 {
+                mix(low, mid, t * 2.0)
+            } else {
+                mix(mid, high, (t - 0.5) * 2.0)
+            };
+            let rect = Bounds::new(
+                point(px(left + x0 as f32 * width), px(top + (1.0 - y1 as f32) * height)),
+                size(
+                    px(((x1 - x0) as f32 * width).max(1.0)),
+                    px(((y1 - y0) as f32 * height).max(1.0)),
+                ),
+            );
+            window.paint_quad(fill(rect, colour));
+        }
+    }
+}
+
+fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    gpui_kit::Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: 1.0,
+    }
+    .into()
+}
+
 fn nearest(xs: &[f64], ys: &[f64], x: f64) -> Option<(f64, f64)> {
     let i = xs.partition_point(|&v| v < x);
     [i.checked_sub(1), Some(i)]
@@ -349,7 +470,7 @@ fn nearest(xs: &[f64], ys: &[f64], x: f64) -> Option<(f64, f64)> {
         .map(|j| (xs[j], ys[j]))
 }
 
-fn label(text: &str, at: Point<Pixels>, align: TextAlign, colour: Colour, window: &mut Window, cx: &mut App) {
+fn label(text: &str, at: Point<Pixels>, align: TextAlign, colour: Hsla, window: &mut Window, cx: &mut App) {
     let run = TextRun {
         len: text.len(),
         font: font(".SystemUIFont"),

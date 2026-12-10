@@ -76,6 +76,162 @@ impl Step {
     }
 }
 
+/// An exponential sine sweep (Farina's): `frames` long from `from` to `to` Hz at `db` dBFS peak. Convolved with
+/// [`Sweep::inverse`] it gives back an impulse; put through a plugin first, it gives the plugin's impulse response,
+/// with each harmonic's response arriving earlier, apart from it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Sweep {
+    pub from: f64,
+    pub to: f64,
+    pub seconds: f64,
+    pub db: f64,
+}
+
+impl Default for Sweep {
+    fn default() -> Self {
+        Self {
+            from: 10.0,
+            to: 22000.0,
+            seconds: 2.0,
+            db: -12.0,
+        }
+    }
+}
+
+impl Sweep {
+    fn rate_of_rise(&self) -> f64 {
+        (self.to / self.from).ln()
+    }
+
+    pub fn render(&self, rate: f64) -> Vec<f32> {
+        let frames = (self.seconds * rate).round() as usize;
+        let (k, amplitude) = (self.rate_of_rise(), db_to_gain(self.db));
+        let fade = (rate * 0.005) as usize;
+        (0..frames)
+            .map(|n| {
+                let t = n as f64 / rate;
+                let phase = TAU * self.from * self.seconds / k * ((t * k / self.seconds).exp() - 1.0);
+                // A short fade at the end, so the sweep stops without a click above its top frequency.
+                let tail = ((frames - n) as f64 / fade as f64).min(1.0);
+                (amplitude * tail * phase.sin()) as f32
+            })
+            .collect()
+    }
+
+    /// The sweep reversed, falling 6 dB an octave so the result is flat, and scaled so the sweep convolved with it
+    /// peaks at the sweep's own amplitude.
+    pub fn inverse(&self, rate: f64) -> Vec<f32> {
+        let forward = Sweep { db: 0.0, ..*self }.render(rate);
+        let (k, frames) = (self.rate_of_rise(), forward.len());
+        let mut inverse: Vec<f64> = (0..frames)
+            .map(|n| {
+                let t = n as f64 / rate;
+                forward[frames - 1 - n] as f64 * (-t * k / self.seconds).exp()
+            })
+            .collect();
+        // Unscaled, the sweep convolved with this peaks at its length in samples over twice its rate of rise.
+        let scale = 2.0 * k / (self.seconds * rate);
+        inverse.iter_mut().for_each(|v| *v *= scale);
+        inverse.into_iter().map(|v| v as f32).collect()
+    }
+
+    /// When the sweep passes `frequency`, in seconds from its start.
+    pub fn time_at(&self, frequency: f64) -> f64 {
+        self.seconds * (frequency / self.from).ln() / self.rate_of_rise()
+    }
+}
+
+/// A single sample at `db` dBFS, then silence.
+pub fn impulse(db: f64, frames: usize) -> Vec<f32> {
+    let mut x = vec![0.0; frames];
+    if let Some(first) = x.first_mut() {
+        *first = db_to_gain(db) as f32;
+    }
+    x
+}
+
+/// White noise at `db` dBFS RMS from a fixed seed, the same every time.
+pub fn white_noise(db: f64, frames: usize, seed: u64) -> Vec<f32> {
+    let mut state = seed.max(1);
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    };
+    // A uniform value from -1 to 1 has an RMS of one over root three.
+    let scale = db_to_gain(db) * 3f64.sqrt();
+    (0..frames).map(|_| (next() * scale) as f32).collect()
+}
+
+/// Pink noise (falling 3 dB an octave) at `db` dBFS RMS from a fixed seed, by Paul Kellett's filter on white noise.
+pub fn pink_noise(db: f64, frames: usize, seed: u64) -> Vec<f32> {
+    let white = white_noise(0.0, frames, seed);
+    let mut b = [0.0f64; 7];
+    let mut pink: Vec<f64> = white
+        .iter()
+        .map(|&w| {
+            let w = w as f64;
+            b[0] = 0.99886 * b[0] + w * 0.0555179;
+            b[1] = 0.99332 * b[1] + w * 0.0750759;
+            b[2] = 0.96900 * b[2] + w * 0.1538520;
+            b[3] = 0.86650 * b[3] + w * 0.3104856;
+            b[4] = 0.55000 * b[4] + w * 0.5329522;
+            b[5] = -0.7616 * b[5] - w * 0.0168980;
+            let out = b.iter().take(6).sum::<f64>() + b[6] + w * 0.5362;
+            b[6] = w * 0.115926;
+            out
+        })
+        .collect();
+    let rms = (pink.iter().map(|v| v * v).sum::<f64>() / frames.max(1) as f64).sqrt();
+    let scale = db_to_gain(db) / rms.max(1e-12);
+    pink.iter_mut().for_each(|v| *v *= scale);
+    pink.into_iter().map(|v| v as f32).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    Sine,
+    Square,
+    Saw,
+    Triangle,
+}
+
+/// A periodic wave at `db` dBFS peak, built from its harmonics up to the Nyquist frequency, so it does not alias.
+pub fn wave(shape: Shape, frequency: f64, db: f64, frames: usize, rate: f64) -> Vec<f32> {
+    if shape == Shape::Sine {
+        return sine(frequency, db, frames, rate);
+    }
+    let highest = ((rate / 2.0 - 1.0) / frequency).floor().max(1.0) as usize;
+    let harmonic = |k: usize| -> f64 {
+        let (odd, size) = (!k.is_multiple_of(2), k as f64);
+        match shape {
+            Shape::Square if odd => 1.0 / size,
+            Shape::Saw => (if odd { 1.0 } else { -1.0 }) / size,
+            Shape::Triangle if odd => (if (k / 2).is_multiple_of(2) { 1.0 } else { -1.0 }) / (size * size),
+            _ => 0.0,
+        }
+    };
+    let raw: Vec<f64> = (0..frames)
+        .map(|n| {
+            let t = TAU * frequency * n as f64 / rate;
+            (1..=highest).map(|k| harmonic(k) * (k as f64 * t).sin()).sum()
+        })
+        .collect();
+    let peak = raw.iter().fold(0f64, |m, v| m.max(v.abs())).max(1e-12);
+    let scale = db_to_gain(db) / peak;
+    raw.into_iter().map(|v| (v * scale) as f32).collect()
+}
+
+/// A sine burst: `cycles` cycles at `db` dBFS peak, from a rising zero crossing, then silence to `frames`.
+pub fn burst(frequency: f64, db: f64, cycles: f64, frames: usize, rate: f64) -> Vec<f32> {
+    let on = ((cycles * rate / frequency).round() as usize).min(frames);
+    let mut x = sine(frequency, db, on, rate);
+    x.resize(frames, 0.0);
+    x
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +249,48 @@ mod tests {
             assert!(signal.samples[edge + 1] > 0.0);
         }
         assert!((signal.up as f64 / 48000.0 - 0.5).abs() < 0.002);
+    }
+
+    #[test]
+    fn a_sweep_through_its_inverse_is_an_impulse() {
+        let sweep = Sweep {
+            from: 20.0,
+            to: 20000.0,
+            seconds: 1.0,
+            db: -6.0,
+        };
+        let (x, y) = (sweep.render(48000.0), sweep.inverse(48000.0));
+        // A direct convolution around where the peak lands, the end of the sweep.
+        let at = |lag: usize| -> f64 {
+            (0..x.len())
+                .filter(|&i| lag >= i && lag - i < y.len())
+                .map(|i| x[i] as f64 * y[lag - i] as f64)
+                .sum()
+        };
+        let centre = x.len() - 1;
+        let peak = at(centre);
+        assert!((peak - db_to_gain(-6.0)).abs() < 0.05 * db_to_gain(-6.0), "peak {peak}");
+        for off in [200usize, 2000] {
+            assert!(at(centre + off).abs() < 0.02 * peak && at(centre - off).abs() < 0.02 * peak);
+        }
+    }
+
+    #[test]
+    fn noise_has_its_level_and_is_the_same_each_time() {
+        for noise in [white_noise(-20.0, 48000, 7), pink_noise(-20.0, 48000, 7)] {
+            let rms = (noise.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / noise.len() as f64).sqrt();
+            assert!((gain_to_db(rms) + 20.0).abs() < 0.2, "{}", gain_to_db(rms));
+        }
+        assert_eq!(white_noise(-20.0, 100, 7), white_noise(-20.0, 100, 7));
+    }
+
+    #[test]
+    fn waves_peak_at_their_level() {
+        for shape in [Shape::Square, Shape::Saw, Shape::Triangle] {
+            let x = wave(shape, 100.0, -6.0, 4800, 48000.0);
+            let peak = x.iter().fold(0f32, |m, v| m.max(v.abs())) as f64;
+            assert!((gain_to_db(peak) + 6.0).abs() < 0.01);
+        }
     }
 
     #[test]

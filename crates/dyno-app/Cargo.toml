@@ -20,3 +20,4 @@ dyno-signal = { path = "../dyno-signal" }
 # GPUI with gpui-component's widgets and the Lucide icons. Pre-1.0 and breaking on every release: pinned exactly.
 gpui-kit = "=0.13.0"
 gpui-kit-assets = "=0.13.0"
+serde_json.workspace = true

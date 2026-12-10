@@ -45,6 +45,8 @@ pub type Limits = BTreeMap<String, Limit>;
 pub struct Metric {
     /// What it is, as `part.quantity_unit`: `attack.time_ms`, `release.undershoot_db`.
     pub id: String,
+    /// What a person calls it: "Attack overshoot", "Release dip".
+    pub name: String,
     pub value: f64,
     pub unit: String,
     /// Where in the measurement it was found: seconds from the start, for a level step.
@@ -55,18 +57,23 @@ pub struct Metric {
     pub verdict: Verdict,
     /// What the number is, for a reader who does not know the id.
     pub about: String,
+    /// The same number measured on the reference plugin, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<f64>,
 }
 
 impl Metric {
-    pub fn new(id: &str, value: f64, unit: &str, about: &str) -> Self {
+    pub fn new(id: &str, name: &str, value: f64, unit: &str, about: &str) -> Self {
         Self {
             id: id.into(),
+            name: name.into(),
             value,
             unit: unit.into(),
             at: None,
             limit: None,
             verdict: Verdict::Info,
             about: about.into(),
+            reference: None,
         }
     }
 
