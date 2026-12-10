@@ -268,3 +268,19 @@ fn a_value_a_parameter_does_not_take_is_named_with_the_ones_it_does() {
     ]);
     assert_eq!(code, 3, "a parameter no plugin has");
 }
+
+#[test]
+fn a_step_too_short_for_its_tone_is_a_usage_error() {
+    let (code, json) = dyno(&[
+        "--json",
+        "measure",
+        "step",
+        &fixture("DynoComp"),
+        "--with",
+        r#"{"frequency": 50, "before": 0.1}"#,
+        "--out",
+        scratch("short").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3, "{json}");
+    assert!(json.contains("before must last"), "{json}");
+}

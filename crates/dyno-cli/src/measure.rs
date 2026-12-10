@@ -121,7 +121,10 @@ pub fn request(kind: &str, settings: Value) -> Result<Request, Problem> {
         other => return Err(Problem::usage(format!("settings must be an object, not {other}"))),
     };
     object.insert("kind".into(), json!(kind));
-    serde_json::from_value(Value::Object(object)).map_err(|e| Problem::usage(format!("{kind}: {e}")))
+    let request: Request =
+        serde_json::from_value(Value::Object(object)).map_err(|e| Problem::usage(format!("{kind}: {e}")))?;
+    request.check().map_err(|e| Problem::usage(format!("{kind}: {e}")))?;
+    Ok(request)
 }
 
 /// Measures one plugin, and the reference beside it when there is one, telling `setup.stage` each stage as it starts.

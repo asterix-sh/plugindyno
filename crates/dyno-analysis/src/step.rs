@@ -60,11 +60,15 @@ pub fn analyse_step(
     let end = gain.len();
     let seconds = |n: usize| n as f64 / rate;
 
-    // Each level's settled gain: the median of the last fifth of it, clear of the edge's smear.
-    let settled = |from: usize, to: usize| median(&gain[(to - (to - from) / 5).max(from)..to.saturating_sub(p)]);
+    // Each level's settled gain: the median of the last fifth of it, clear of the edge's smear. A part too short for
+    // that reads as NaN rather than out of bounds.
+    let settled = |from: usize, to: usize| {
+        let last = to.saturating_sub(p).max(from);
+        median(&gain[to.saturating_sub(to.saturating_sub(from) / 5).clamp(from, last)..last])
+    };
     let before_db = settled(p, up);
     let hold_db = settled(up, down);
-    let after_db = settled(down, end - p);
+    let after_db = settled(down, end.saturating_sub(p));
 
     // The defaults are a compressor's: its gain falls when the level rises. An expander, gate or noise suppressor
     // does the opposite, and turning the quiet part down after the step is its job, so it is held to no defaults.
@@ -80,8 +84,8 @@ pub fn analyse_step(
         metrics.push(judged);
     };
 
-    let attack = up..down - p;
-    let release = down..end - p;
+    let attack = up..down.saturating_sub(p).max(up);
+    let release = down..end.saturating_sub(p).max(down);
     let change_attack = hold_db - before_db;
     let change_release = after_db - hold_db;
 
@@ -372,6 +376,27 @@ mod tests {
             (0.005..0.020).contains(&at),
             "the dip is near 10 ms after the step down, not {at}"
         );
+    }
+
+    #[test]
+    fn a_step_too_short_for_its_tone_does_not_panic() {
+        // 50 Hz is 960 samples a period: 0.1 s before the step is five periods, less than the median needs.
+        let step = Step {
+            frequency: 50.0,
+            before: 0.1,
+            ..Step::default()
+        };
+        let signal = step.render(RATE);
+        let a = analyse_step(
+            &signal.samples,
+            &signal.samples,
+            step.frequency,
+            RATE,
+            signal.up,
+            signal.down,
+            &Limits::new(),
+        );
+        assert!(a.before_db.is_nan(), "{}", a.before_db);
     }
 
     #[test]

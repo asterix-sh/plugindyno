@@ -102,3 +102,17 @@ fn a_plugin_that_changes_nothing_says_so_first_even_beside_a_reference() {
         both.findings
     );
 }
+
+#[test]
+fn settings_too_short_for_their_tone_are_refused_before_rendering() {
+    let mut plugin = load("DynoComp");
+    let short = Request::Step(Step {
+        frequency: 50.0,
+        before: 0.1,
+        ..Step::default()
+    });
+    match measure(&mut plugin, "DynoComp", &short, RATE, &Limits::new()) {
+        Err(dyno_host::Error::Refused(why)) => assert!(why.starts_with("before must last"), "{why}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}

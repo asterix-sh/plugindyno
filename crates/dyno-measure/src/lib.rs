@@ -80,6 +80,22 @@ impl Request {
         }
     }
 
+    /// Settings that cannot be measured, said before anything is rendered: a level step's tone needs a few periods
+    /// in each part to read its level from.
+    pub fn check(&self) -> Result<(), String> {
+        match self {
+            Request::Step(s) => tone_parts(
+                s.frequency,
+                [("before", s.before), ("hold", s.hold), ("after", s.after)],
+            ),
+            Request::Timing(t) => tone_parts(
+                t.frequency,
+                [("before", t.before), ("hold", t.hold), ("after", t.after)],
+            ),
+            _ => Ok(()),
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
             Request::Step(_) => "Level step",
@@ -99,6 +115,25 @@ impl Request {
             Request::Decay(_) => "Decay",
         }
     }
+}
+
+/// The fewest periods of a level step's tone in each of its parts.
+const TONE_PERIODS: f64 = 10.0;
+
+fn tone_parts(frequency: f64, parts: [(&str, f64); 3]) -> Result<(), String> {
+    if !(frequency.is_finite() && frequency > 0.0) {
+        return Err(format!("frequency must be above 0 Hz, not {frequency}"));
+    }
+    let least = TONE_PERIODS / frequency;
+    for (name, seconds) in parts {
+        if seconds.is_nan() || seconds < least {
+            return Err(format!(
+                "{name} must last at least {TONE_PERIODS} periods of the tone ({least} s at {frequency} Hz), not \
+                 {seconds} s"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What a measurement found.
@@ -186,6 +221,7 @@ pub fn measure(
     rate: f64,
     limits: &Limits,
 ) -> Result<Measured, Error> {
+    request.check().map_err(Error::Refused)?;
     let mut measured = measure_only(plugin, name, request, rate, limits)?;
     if !matches!(request, Request::Null(null) if null.against == Against::Dry)
         && let Some(finding) = changes_nothing(plugin, rate)?
