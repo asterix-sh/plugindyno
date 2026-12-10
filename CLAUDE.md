@@ -16,8 +16,8 @@ show the fixtures, not real products.
   a line that says `"audio": {"channels", "frames"}` (`host/src/Main.cpp` says it exactly). It hides its own
   symbols, or a plugin's weak JUCE symbols would bind to the helper's and crash (Cryo did). Plugins print to stdout,
   so the helper keeps the real stdout to itself and points descriptor 1 at stderr. A plugin's own JUCE has its own
-  message queue on the same run loop, so anything a plugin announces (a latency change) needs more than one pass of
-  the loop before the helper reads it.
+  message queue on the same run loop, so what a plugin announces through it (a latency change) reaches JUCE's host
+  side late and unordered: the helper asks the plugin for its latency itself (`latencyOf`), never JUCE's copy.
 - `host/fixtures/`: test plugins with known answers. They are VST3 only and loaded by path, never installed.
 - `crates/dyno-host`: starts helpers and talks to them, with a timeout on every command; a crash or hang becomes
   `Error::Crashed` or `Error::TimedOut`. `Plugin::warm_up` waits out plugins that are silent after preparing.
