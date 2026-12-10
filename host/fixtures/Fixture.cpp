@@ -1,4 +1,4 @@
-// One small effect built five ways (DYNO_FIXTURE_KIND), so the host and the measurements are tested on plugins
+// One small effect built seven ways (DYNO_FIXTURE_KIND), so the host and the measurements are tested on plugins
 // whose right answer is known:
 //   0 gain   output = input times the gain in dB; at 0 dB the output is the input, bit for bit
 //   1 delay  delays by 64 samples and reports 64 samples of latency

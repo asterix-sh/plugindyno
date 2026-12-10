@@ -277,8 +277,6 @@ pub fn compare(mut a: Measured, b: &Measured) -> Measured {
     a
 }
 
-/// Puts `signal` through the plugin on every channel and gives back the first channel, as long as the signal, with
-/// the latency the plugin reports taken off. The plugin is reset first.
 /// Puts `left` and `right` through the plugin and gives back its left and right, aligned as [`render_aligned`]
 /// does. A plugin with one input channel hears the two mixed.
 pub fn render_aligned_stereo(
@@ -306,6 +304,8 @@ pub fn render_aligned_stereo(
     Ok((take(0), take(1)))
 }
 
+/// Puts `signal` through the plugin on every channel and gives back the first channel, as long as the signal, with
+/// the latency the plugin reports taken off. The plugin is reset first.
 pub fn render_aligned(plugin: &mut dyn Processor, signal: &[f32]) -> Result<Vec<f32>, Error> {
     plugin.reset()?;
     let latency = plugin.latency().max(0) as usize;

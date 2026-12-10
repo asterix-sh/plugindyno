@@ -1,5 +1,6 @@
-//! A run's report, as a folder: `report.json` (schema `dyno.report/1`), `summary.md` with the failures first, and
-//! every figure as SVG and PNG. What an agent reads, and what a person opens.
+//! A run's report, as a folder: `report.json` (schema `dyno.report/1`), `compact.json` (`dyno.compact/1`, the
+//! findings, numbers and curves cut to the points that matter), `summary.md` with the failures first, and every
+//! figure as SVG and PNG. What an agent reads, and what a person opens.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
