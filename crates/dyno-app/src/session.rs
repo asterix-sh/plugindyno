@@ -2,10 +2,11 @@
 //! again. Its helper is driven from background tasks; the lock keeps one of them at it at a time.
 
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use dyno_analysis::Limits;
-use dyno_host::{Listed, Parameter, Plugin, find_helper};
+use dyno_host::{Event, Listed, Parameter, Plugin, find_helper};
 use dyno_measure::{Against, Measured, Request, compare, measure, null_pair, short_name};
 
 pub const RATE: f64 = 48000.0;
@@ -61,10 +62,12 @@ pub struct Session {
     handle: Arc<Mutex<Plugin>>,
 }
 
-/// Loads, prepares and warms up a plugin, and reads its parameters. Run in the background.
-pub fn open(plugin: PluginRef) -> Result<Session, String> {
+/// Loads, prepares and warms up a plugin, and reads its parameters; with it, what the plugin will do by itself.
+/// Run in the background.
+pub fn open(plugin: PluginRef) -> Result<(Session, Receiver<Event>), String> {
     let helper = find_helper().ok_or("dyno-host is not built: run ninja -C build/host")?;
     let mut loaded = Plugin::load(&helper, &plugin.id, RATE, BLOCK).map_err(|e| e.to_string())?;
+    let events = loaded.take_events().ok_or("the plugin's events were already taken")?;
     loaded.prepare(RATE, BLOCK, 2, false).map_err(|e| e.to_string())?;
     if loaded.warm_up().map_err(|e| e.to_string())?.is_none() {
         return Err(format!(
@@ -73,12 +76,19 @@ pub fn open(plugin: PluginRef) -> Result<Session, String> {
         ));
     }
     let (info, parameters) = loaded.describe().map_err(|e| e.to_string())?;
-    Ok(Session {
+    let session = Session {
         plugin,
         parameters,
         latency: info.latency,
         handle: Arc::new(Mutex::new(loaded)),
-    })
+    };
+    Ok((session, events))
+}
+
+/// Opens the plugin's own window, in its helper. Run in the background.
+pub fn open_window(session: &Session) -> Result<(), String> {
+    let mut plugin = session.handle.lock().map_err(|_| "the plugin's helper was lost")?;
+    plugin.open_editor().map_err(|e| e.to_string())
 }
 
 /// Sets a parameter to a normalised value and gives back what the plugin now says it is. Run in the background.

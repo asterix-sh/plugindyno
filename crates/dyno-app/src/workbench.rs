@@ -6,8 +6,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 
 use dyno_analysis::{Metric, Verdict};
+use dyno_host::Event;
 use dyno_measure::{Against, Measured, Null, Request};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -253,11 +256,69 @@ impl Workbench {
                     return;
                 }
                 this.chains[chain] = match opened {
-                    Ok(session) => Chain::Ready(Box::new(session)),
+                    Ok((session, events)) => {
+                        this.follow(chain, session.plugin.clone(), events, cx);
+                        Chain::Ready(Box::new(session))
+                    }
                     Err(e) => Chain::Failed(plugin, e),
                 };
                 this.results.clear();
                 this.open_current(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Follows what a chain's plugin does by itself, until its helper goes: a parameter moved in its own window,
+    /// or its latency, is taken in and measured again.
+    fn follow(&mut self, chain: usize, plugin: PluginRef, events: Receiver<Event>, cx: &mut Context<Self>) {
+        let events = Arc::new(Mutex::new(events));
+        cx.spawn(async move |this, cx| {
+            loop {
+                let next = Arc::clone(&events);
+                let received = cx
+                    .background_spawn(async move { next.lock().map_err(|_| ())?.recv().map_err(|_| ()) })
+                    .await;
+                let Ok(event) = received else { return };
+                let still = this.update(cx, |this, cx| {
+                    let Chain::Ready(session) = &mut this.chains[chain] else {
+                        return false;
+                    };
+                    if session.plugin != plugin {
+                        return false;
+                    }
+                    match event {
+                        Event::Parameter { index, value, text } => {
+                            if let Some(p) = session.parameters.get_mut(index) {
+                                p.value = value;
+                                p.text = text;
+                            }
+                        }
+                        Event::Latency(samples) => session.latency = samples,
+                    }
+                    this.remeasure(cx);
+                    true
+                });
+                if !matches!(still, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn open_window(&mut self, chain: usize, cx: &mut Context<Self>) {
+        let Some(session) = self.chains[chain].session().cloned() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let opened = cx.background_spawn(async move { session::open_window(&session) }).await;
+            this.update(cx, |this, cx| {
+                if let Err(e) = opened {
+                    this.saved = Some(e);
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -917,6 +978,13 @@ impl Workbench {
                                     .text_color(quiet)
                                     .child(format!("{} parameters", session.parameters.len())),
                             ),
+                    )
+                    .child(
+                        Button::new("open-window")
+                            .small()
+                            .icon(Icon::new(Lucide::PanelRight))
+                            .label("Open its window")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_window(0, cx))),
                     )
                     .child(Input::new(&self.filter).small().cleanable(true)),
             )
