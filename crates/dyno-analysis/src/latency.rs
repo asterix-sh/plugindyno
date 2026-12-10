@@ -1,4 +1,7 @@
+use realfft::RealFftPlanner;
+
 use crate::convolve;
+use crate::fft::forward;
 
 /// How many samples `output` lags `input`, to a fraction of a sample: the peak of their cross-correlation over lags
 /// from 0 to `longest`, placed between samples by a parabola through it and its neighbours. A plugin that turns the
@@ -24,6 +27,34 @@ pub fn delay(input: &[f32], output: &[f32], longest: usize) -> Option<f64> {
         0.0
     };
     Some(lag as f64 + offset)
+}
+
+/// Where the output first follows the input, in whole samples: the first lag of the plugin's impulse response,
+/// found by dividing the output's spectrum by the input's, that stands clear of both a thousandth of its peak and
+/// twice the loudest of its negative lags, where only hiss and noise can be. A pure delay starts where it peaks; a
+/// filter starts on time and peaks later, by its own group delay, and a steep one rises over its first samples, which
+/// a cross-correlation's sidelobes would hide; a linear-phase one starts well before its centre. `None` when nothing
+/// in the output follows the input.
+pub fn onset(input: &[f32], output: &[f32], longest: usize) -> Option<f64> {
+    let n = (input.len() + output.len()).next_power_of_two();
+    let widen = |x: &[f32]| x.iter().map(|&v| v as f64).collect::<Vec<_>>();
+    let (x, y) = (forward(&widen(input), n), forward(&widen(output), n));
+    // A small floor under the input's power keeps the few bins where white noise is nearly silent from blowing up.
+    let mean = x.iter().map(|c| c.norm_sqr()).sum::<f64>() / x.len() as f64;
+    let mut h: Vec<_> = x.iter().zip(&y).map(|(x, y)| y * x.conj() / (x.norm_sqr() + 1e-3 * mean)).collect();
+    let inverse = RealFftPlanner::<f64>::new().plan_fft_inverse(n);
+    let mut response = inverse.make_output_vec();
+    inverse.process(&mut h, &mut response).expect("lengths match the plan");
+
+    let longest = longest.min(n / 2 - 1);
+    let ahead = &response[..=longest];
+    let peak = ahead.iter().fold(0f64, |m, v| m.max(v.abs()));
+    if peak <= 0.0 {
+        return None;
+    }
+    let noise = response[n - longest..].iter().fold(0f64, |m, v| m.max(v.abs()));
+    let floor = (peak * 1e-3).max(noise * 2.0);
+    ahead.iter().position(|v| v.abs() >= floor).map(|lag| lag as f64)
 }
 
 #[cfg(test)]
@@ -53,6 +84,31 @@ mod tests {
         let y: Vec<f32> = a.iter().zip(&b).map(|(a, b)| (a + b) / 2.0).collect();
         let found = delay(&x, &y, 4800).unwrap();
         assert!((found - 10.5).abs() < 0.05, "{found}");
+    }
+
+    #[test]
+    fn a_filter_starts_on_time_and_peaks_later() {
+        let x = white_noise(-20.0, 48000, 3);
+        // A one-pole low pass at about 200 Hz: no delay, but its impulse response spreads out.
+        let mut y = Vec::with_capacity(x.len());
+        let mut state = 0.0f32;
+        for v in &x {
+            state += 0.025 * (v - state);
+            y.push(state);
+        }
+        assert_eq!(onset(&x, &y, 4800), Some(0.0));
+        // Four of them in a row rise as the cube of time over their first samples, yet still start on time.
+        let mut steep = y.clone();
+        for _ in 0..3 {
+            let mut state = 0.0f32;
+            for v in steep.iter_mut() {
+                state += 0.25 * (*v - state);
+                *v = state;
+            }
+        }
+        assert!(onset(&x, &steep, 4800).unwrap() <= 1.0);
+        let hissy: Vec<f32> = delayed(&x, 48).iter().zip(white_noise(-30.0, x.len(), 9)).map(|(a, b)| a + b).collect();
+        assert_eq!(onset(&x, &hissy, 4800), Some(48.0));
     }
 
     #[test]

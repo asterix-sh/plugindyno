@@ -1,4 +1,4 @@
-use dyno_analysis::{Limit, Limits, Metric, SILENT_DB, Verdict, delay, residue};
+use dyno_analysis::{Limit, Limits, Metric, SILENT_DB, Verdict, delay, onset, residue};
 use dyno_host::{Audio, Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::white_noise;
@@ -37,11 +37,15 @@ pub fn default_latency_limits() -> Limits {
         (
             "latency.difference_samples",
             Limit {
-                // A plugin reports whole samples, and any filter in it shifts the phase by a fraction of one, so
-                // within half a sample it reported the right number.
+                // A plugin reports whole samples, so within half a sample of where its output starts and peaks it
+                // reported the right number.
                 min: Some(-0.5),
                 max: Some(0.5),
-                why: Some("a default: the latency a plugin reports must be its delay, to the nearest sample".into()),
+                why: Some(
+                    "a default: the latency a plugin reports must lie between where its output starts and where it \
+                     peaks, to the nearest sample"
+                        .into(),
+                ),
             },
         ),
         (
@@ -65,11 +69,29 @@ pub(crate) fn prepare_as(plugin: &mut dyn Processor, rate: f64, block: usize, re
     Ok(())
 }
 
+/// How far a reported latency falls outside the span from where the output starts to where it peaks, signed as
+/// measured less reported. A host that shifts a track back by any latency in that span lines it up: a pure delay
+/// starts where it peaks, a filter with no delay starts on time and peaks by its group delay, and a linear-phase
+/// one starts before the centre it reports.
+fn missed_by(starts: f64, peaks: f64, reported: f64) -> f64 {
+    let (first, last) = (starts.min(peaks), starts.max(peaks));
+    if reported < first {
+        first - reported
+    } else if reported > last {
+        last - reported
+    } else {
+        0.0
+    }
+}
+
 /// One rate and block size's render.
 struct Run {
     rate: f64,
     block: usize,
+    /// Where the output peaks against the input.
     measured: Option<f64>,
+    /// Where it starts to follow the input.
+    starts: Option<f64>,
     reported: i64,
     output: Vec<f32>,
 }
@@ -94,7 +116,7 @@ pub fn measure(
 
     let worst = runs
         .iter()
-        .filter_map(|r| Some((r, r.measured? - r.reported as f64)))
+        .filter_map(|r| Some((r, missed_by(r.starts?, r.measured?, r.reported as f64))))
         .fold(None, |best: Option<(&Run, f64)>, x| match best {
             Some(b) if b.1.abs() >= x.1.abs() => Some(b),
             _ => Some(x),
@@ -113,15 +135,25 @@ pub fn measure(
         "Measured latency",
         at.measured.unwrap_or_default() / at.rate * 1000.0,
         "ms",
-        &format!("the delay found by cross-correlation, {setting}"),
+        &format!("where the output peaks against the input, found by cross-correlation, {setting}"),
     ));
+    metrics.push(
+        Metric::new(
+            "latency.starts_samples",
+            &format!("Output starts at {khz}"),
+            at.starts.unwrap_or_default(),
+            "samples",
+            &format!("the first sample of the output that follows the input, {setting}"),
+        )
+        .at(at.block as f64),
+    );
     metrics.push(
         Metric::new(
             "latency.measured_samples",
             &format!("Measured latency at {khz}"),
             at.measured.unwrap_or_default(),
             "samples",
-            &format!("the delay found by cross-correlation, {setting}"),
+            &format!("where the output peaks against the input, found by cross-correlation, {setting}"),
         )
         .at(at.block as f64),
     );
@@ -138,10 +170,11 @@ pub fn measure(
     metrics.push(
         Metric::new(
             "latency.difference_samples",
-            "Measured less reported",
+            "Reported latency misses by",
             difference,
             "samples",
-            "the delay found less the latency reported, at the setting where they differ most",
+            "how far the latency reported falls outside the span from where the output starts to where it peaks, \
+             signed as measured less reported, at the setting where it misses most",
         )
         .at(at.block as f64)
         .judged(limit("latency.difference_samples")),
@@ -253,6 +286,7 @@ fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Err
                 rate,
                 block,
                 measured: delay(&noise, &output, longest),
+                starts: onset(&noise, &output, longest),
                 reported: plugin.latency(),
                 output,
             });
@@ -319,5 +353,21 @@ fn latency_figure(name: &str, runs: &[Run], metrics: &[Metric]) -> Figure {
         marks,
         heat: None,
         bars: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missed_by;
+
+    #[test]
+    fn a_latency_between_start_and_peak_is_not_missed() {
+        // A filter with no delay, reported as none.
+        assert_eq!(missed_by(0.0, 1.6, 0.0), 0.0);
+        // A pure delay left unreported, and one over-reported.
+        assert_eq!(missed_by(48.0, 48.0, 0.0), 48.0);
+        assert_eq!(missed_by(0.0, 1.6, 100.0), -98.4);
+        // A linear-phase filter centred on what it reports.
+        assert_eq!(missed_by(40.0, 64.0, 64.0), 0.0);
     }
 }
