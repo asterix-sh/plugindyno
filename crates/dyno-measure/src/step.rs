@@ -3,7 +3,7 @@ use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::Step;
 
-use crate::{Measured, Request, render_aligned};
+use crate::{Finding, Measured, Request, render_aligned};
 
 pub fn measure(
     plugin: &mut dyn Processor,
@@ -134,5 +134,21 @@ pub fn measure(
         bars: false,
     };
 
-    Ok(Measured::new(name, request, rate, a.metrics, vec![gain, levels]))
+    let expands = a.hold_db > a.before_db;
+    let mut measured = Measured::new(name, request, rate, a.metrics, vec![gain, levels]);
+    if expands {
+        measured.findings.insert(
+            0,
+            Finding {
+                verdict: Verdict::Info,
+                text: "Its gain rose with the level: an expander, gate or noise suppressor, so a compressor's \
+                       default limits are not applied. Set its own in a spec."
+                    .into(),
+                metric: Some("attack.change_db".into()),
+                figure: Some("gain".into()),
+                at: None,
+            },
+        );
+    }
+    Ok(measured)
 }
