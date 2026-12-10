@@ -259,6 +259,7 @@ impl Dyno {
                 &p.set,
                 &request,
                 &limits,
+                false,
                 &setup,
             )?;
             // Written, as dyno measure writes it and names it, so curve can read any part of it after.

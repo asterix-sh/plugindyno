@@ -139,7 +139,17 @@ fn a_plugin_nulls_against_itself_as_the_reference() {
 fn plugins_in_a_row_are_measured_as_one() {
     let chain = format!("{} + {}", fixture("DynoDelay"), fixture("DynoDelay"));
     let out = scratch("series");
-    let (code, json) = dyno(&["--json", "measure", "latency", &chain, "--out", out.to_str().unwrap()]);
+    // Turned down, as two delays that report their latency otherwise change nothing once it is taken off.
+    let (code, json) = dyno(&[
+        "--json",
+        "measure",
+        "latency",
+        &chain,
+        "--set",
+        "Gain=-6",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
     assert_eq!(code, 0, "{json}");
     let report: serde_json::Value = serde_json::from_str(&json).unwrap();
     let metric = |id: &str| {
@@ -232,10 +242,55 @@ fn a_plugin_that_changes_nothing_says_so_beside_a_reference() {
         "--out",
         out.to_str().unwrap(),
     ]);
-    assert_eq!(code, 0, "{json}");
+    assert_eq!(code, 1, "{json}");
     let report: serde_json::Value = serde_json::from_str(&json).unwrap();
     let first = report["measurements"][0]["findings"][0]["text"].as_str().unwrap();
     assert!(first.starts_with("Its output is its input, bit for bit"), "{first}");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn a_plugin_that_changes_nothing_fails_unless_its_spec_expects_passthrough() {
+    let out = scratch("passthrough");
+    std::fs::create_dir_all(&out).unwrap();
+    let spec = |passthrough: &str| {
+        let path = out.join("spec.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "plugin = '{}'\n[[measure]]\nname = 'unity'\nkind = 'step'\n{passthrough}",
+                fixture("DynoGain")
+            ),
+        )
+        .unwrap();
+        let (code, json) = dyno(&[
+            "--json",
+            "run",
+            path.to_str().unwrap(),
+            "--out",
+            out.join("report").to_str().unwrap(),
+        ]);
+        (code, serde_json::from_str::<serde_json::Value>(&json).unwrap())
+    };
+
+    let (code, report) = spec("");
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(report["verdict"], "fail");
+    let summary = report["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("\"unity\" failed: Its output is its input"),
+        "{summary}"
+    );
+    let findings = report["measurements"][0]["findings"].as_array().unwrap();
+    assert_eq!(findings[0]["verdict"], "fail");
+    assert!(
+        findings.iter().all(|f| f["verdict"] == "fail"),
+        "no all-clear beside it: {findings:?}"
+    );
+
+    let (code, report) = spec("passthrough = true\n");
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report["measurements"][0]["findings"][0]["verdict"], "info");
     let _ = std::fs::remove_dir_all(&out);
 }
 

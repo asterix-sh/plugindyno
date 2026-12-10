@@ -1,5 +1,6 @@
 //! `dyno`, Plugin Dyno's command line. With `--json`, every command prints one JSON document on stdout and
-//! nothing else there. Exit codes: 0 done, 1 a limit failed, 2 something could not be measured, 3 a usage error.
+//! nothing else there. Exit codes: 0 done, 1 a limit failed or the plugin changed nothing, 2 something could not be
+//! measured, 3 a usage error.
 
 mod mcp;
 mod measure;
@@ -514,6 +515,7 @@ fn measure_command(
         &parse_sets(sets)?,
         &request,
         &Default::default(),
+        false,
         &setup,
     )?;
     measure::finish(

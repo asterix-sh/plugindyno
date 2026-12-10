@@ -56,7 +56,9 @@ much, what is close to one, and where the plugin differs most from its reference
 
 `dyno measure step <plugin> --ref <plugin>` measures one thing and writes a report folder (`report.json`,
 `compact.json`, `summary.md`, every figure as SVG and PNG); `dyno run <spec.toml>` runs everything a spec names, with
-its limits. Exit codes: 0 passed, 1 a limit failed, 2 could not be measured, 3 a usage error.
+its limits. A plugin whose output is its input bit for bit fails, as a locked or bypassed one does and its numbers
+describe nothing, unless the spec's measurement says `passthrough = true`. Exit codes: 0 passed, 1 a limit failed
+or the plugin changed nothing, 2 could not be measured, 3 a usage error.
 
 **For agents, start from the compact form.** A full `report.json` holds every point of every curve (hundreds of KB
 for a response); `compact.json`, and `--json --compact` on `dyno measure` and `dyno run`, hold the findings, every

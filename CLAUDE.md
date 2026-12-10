@@ -21,8 +21,9 @@ show the fixtures, not real products.
 - `host/fixtures/`: test plugins with known answers. They are VST3 only and loaded by path, never installed.
 - `crates/dyno-host`: starts helpers and talks to them, with a timeout on every command; a crash or hang becomes
   `Error::Crashed` or `Error::TimedOut`. `Plugin::warm_up` waits out plugins that are silent after preparing.
-- `crates/dyno-cli`: `dyno`. With `--json`, one JSON document on stdout. Exit codes: 0 done, 1 a limit failed, 2
-  something could not be measured, 3 a usage error. `dyno mcp` serves the tools over MCP on stdio (rmcp); its
+- `crates/dyno-cli`: `dyno`. With `--json`, one JSON document on stdout. Exit codes: 0 done, 1 a limit failed or
+  the plugin changed nothing (unless a spec says `passthrough = true`), 2 something could not be measured, 3 a
+  usage error. `dyno mcp` serves the tools over MCP on stdio (rmcp); its
   stdout is the protocol's, so nothing else may print there.
 - `crates/dyno-plot`: the `Figure` model, scales, ticks, thinning and the SVG drawing, with no GPUI in it, so files
   and the window draw the same thing.

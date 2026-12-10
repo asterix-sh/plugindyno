@@ -95,9 +95,19 @@ impl Report {
             .iter()
             .map(|(_, m)| m.metrics.iter().filter(|x| x.limit.is_some()).count())
             .sum();
-        let summary = match failures.first() {
-            None => format!("{total} judged, none failed"),
-            Some(first) => format!("{} of {total} failed: {first}", failures.len()),
+        // A measurement can fail on what it found rather than on a number: a plugin that changes nothing.
+        let found = measurements
+            .iter()
+            .filter(|(_, m)| m.verdict == Verdict::Fail && m.failures() == 0)
+            .find_map(|(name, m)| {
+                let finding = m.findings.iter().find(|f| f.verdict == Verdict::Fail)?;
+                let first = finding.text.split_inclusive(". ").next().unwrap_or(&finding.text);
+                Some(format!("\"{name}\" failed: {}", first.trim_end()))
+            });
+        let summary = match (failures.first(), found) {
+            (None, None) => format!("{total} judged, none failed"),
+            (None, Some(found)) => format!("{total} judged, none failed, but {found}"),
+            (Some(first), _) => format!("{} of {total} failed: {first}", failures.len()),
         };
 
         Self {

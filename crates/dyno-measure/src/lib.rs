@@ -182,6 +182,23 @@ impl Measured {
     pub fn failures(&self) -> usize {
         self.metrics.iter().filter(|m| m.verdict == Verdict::Fail).count()
     }
+
+    /// Fails a measurement of a plugin found to change nothing, for a run that judges (`dyno measure`, `dyno run`,
+    /// MCP) where passthrough was not expected: a locked or bypassed plugin's numbers describe nothing, so they must
+    /// not pass it. The window only says so, as a gain at 0 dB rightly changes nothing.
+    pub fn fail_if_unchanged(&mut self) {
+        let Some(finding) = self.findings.iter_mut().find(|f| **f == null::unchanged()) else {
+            return;
+        };
+        finding.verdict = Verdict::Fail;
+        finding
+            .text
+            .push_str(" A spec whose plugin should change nothing says passthrough = true.");
+        self.verdict = Verdict::Fail;
+        // The all-clear, the one finding about no number and no figure, is not true of numbers that describe nothing.
+        self.findings
+            .retain(|f| f.verdict == Verdict::Fail || f.metric.is_some() || f.figure.is_some());
+    }
 }
 
 fn worst(metrics: &[Metric]) -> Verdict {
