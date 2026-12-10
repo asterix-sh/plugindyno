@@ -1698,7 +1698,7 @@ fn metric_list(o: &Measured, collapsed: &HashSet<&'static str>, cx: &mut Context
                 let shut = collapsed.contains(title);
                 v_flex()
                     .child(
-                        div().px_2().pt_2().child(
+                        h_flex().px_2().pt_2().child(
                             Button::new(SharedString::from(format!("section-{title}")))
                                 .ghost()
                                 .xsmall()
