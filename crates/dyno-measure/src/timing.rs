@@ -1,9 +1,10 @@
-use dyno_analysis::{Limits, Metric, Verdict, analyse_step, default_step_limits};
+use dyno_analysis::{Limits, Metric, REACTED_DB, Verdict, analyse_step, default_step_limits};
 use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::Step;
 use serde::{Deserialize, Serialize};
 
+use crate::step::expands_note;
 use crate::{Measured, Request, render_aligned};
 
 /// Level steps of several sizes, each `sizes` dB up from `low_db`, timed as a [`Step`] is.
@@ -35,6 +36,8 @@ impl Default for Timing {
 /// One step size's numbers, where the plugin reacted to it.
 struct Found {
     size: f64,
+    /// How far the gain moved when the level rose: down for a compressor, up for an expander.
+    change_db: f64,
     attack_ms: Option<f64>,
     release_ms: Option<f64>,
     overshoot_db: Option<f64>,
@@ -80,6 +83,7 @@ pub fn measure(
         let value = |id: &str| a.metrics.iter().find(|m| m.id == id).map(|m| m.value);
         found.push(Found {
             size,
+            change_db: a.hold_db - a.before_db,
             attack_ms: value("attack.time_ms"),
             release_ms: value("release.time_ms"),
             overshoot_db: value("attack.overshoot_db"),
@@ -94,7 +98,15 @@ pub fn measure(
         envelopes.push(Trace::new(&format!("{size:.0} dB"), Role::Part, times, a.envelope));
     }
 
-    let defaults = default_step_limits();
+    // A compressor's defaults, as a level step holds them: none for a plugin whose gain rose with the level where it
+    // moved most (an expander, gate or noise suppressor), whose quiet part turned down after a step is its job. A
+    // plugin that did not react is held to them, as before.
+    let expands = found
+        .iter()
+        .filter(|f| f.change_db.is_finite())
+        .max_by(|a, b| a.change_db.abs().total_cmp(&b.change_db.abs()))
+        .is_some_and(|f| f.change_db >= REACTED_DB);
+    let defaults = if expands { Limits::new() } else { default_step_limits() };
     let limit = |id: &str| limits.get(id).or_else(|| defaults.get(id));
     let mut metrics = Vec::new();
 
@@ -226,5 +238,9 @@ pub fn measure(
         by_size("dip", "Release dip", "dB", |f| f.dip_db, Some("release.undershoot_db")),
         envelopes,
     ];
-    Ok(Measured::new(name, request, rate, metrics, figures))
+    let mut measured = Measured::new(name, request, rate, metrics, figures);
+    if expands {
+        measured.findings.insert(0, expands_note(None, "envelopes"));
+    }
+    Ok(measured)
 }

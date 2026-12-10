@@ -140,18 +140,22 @@ pub fn measure(
     let expands = a.hold_db > a.before_db;
     let mut measured = Measured::new(name, request, rate, a.metrics, vec![gain, levels]);
     if expands {
-        measured.findings.insert(
-            0,
-            Finding {
-                verdict: Verdict::Info,
-                text: "Its gain rose with the level: an expander, gate or noise suppressor, so a compressor's \
-                       default limits are not applied. Set its own in a spec."
-                    .into(),
-                metric: Some("attack.change_db".into()),
-                figure: Some("gain".into()),
-                at: None,
-            },
-        );
+        measured
+            .findings
+            .insert(0, expands_note(Some("attack.change_db"), "gain"));
     }
     Ok(measured)
+}
+
+/// Said first when the gain rose with the level, so a missing verdict is not read as a pass.
+pub(crate) fn expands_note(metric: Option<&str>, figure: &str) -> Finding {
+    Finding {
+        verdict: Verdict::Info,
+        text: "Its gain rose with the level: an expander, gate or noise suppressor, so a compressor's default limits \
+               are not applied. Set its own in a spec."
+            .into(),
+        metric: metric.map(Into::into),
+        figure: Some(figure.into()),
+        at: None,
+    }
 }

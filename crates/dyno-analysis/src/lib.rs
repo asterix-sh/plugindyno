@@ -27,4 +27,4 @@ pub use metric::{Limit, Limits, Metric, Verdict, judge};
 pub use null::{Residue, SILENT_DB, level_db, residue, rms};
 pub use response::{ResponseAnalysis, analyse_response, deconvolve};
 pub use scope::{analyse_scope, default_scope_limits, transfer};
-pub use step::{StepAnalysis, analyse_step, default_step_limits};
+pub use step::{REACTED_DB, StepAnalysis, analyse_step, default_step_limits};

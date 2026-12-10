@@ -7,7 +7,7 @@ const SETTLED_DB: f64 = 0.5;
 /// A change of direction smaller than this is ripple, not a reversal.
 const REVERSAL_DB: f64 = 0.25;
 /// A transition smaller than this is no transition: the plugin did not react to the step.
-const REACTED_DB: f64 = 0.5;
+pub const REACTED_DB: f64 = 0.5;
 
 /// What a level step through a plugin showed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
