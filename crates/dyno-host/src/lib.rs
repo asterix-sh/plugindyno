@@ -4,9 +4,11 @@
 
 mod helper;
 mod plugin;
+mod processor;
 
 pub use helper::{Helper, find_helper};
 pub use plugin::{Bus, Info, Listed, Parameter, Plugin, SetResult, list};
+pub use processor::{Processor, Series};
 
 use std::time::Duration;
 

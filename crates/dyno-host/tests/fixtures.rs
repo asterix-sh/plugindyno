@@ -201,3 +201,24 @@ fn a_plugin_without_a_window_says_so() {
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
+
+#[test]
+fn plugins_in_a_row_add_their_latencies_and_their_effects() {
+    use dyno_host::{Processor, Series};
+    let helper = find_helper().unwrap();
+    let mut chain = Series(vec![
+        Box::new(Plugin::load(&helper, &fixture("DynoDelay"), RATE, 512).unwrap()),
+        Box::new(Plugin::load(&helper, &fixture("DynoGain"), RATE, 512).unwrap()),
+        Box::new(Plugin::load(&helper, &fixture("DynoDelay"), RATE, 512).unwrap()),
+    ]);
+    chain.0[1].set_text("Gain", "-6").unwrap();
+    Processor::prepare(&mut chain, RATE, 512, 2, false).unwrap();
+    assert_eq!(chain.latency(), 128);
+
+    let input = noise(2000);
+    let output = Processor::render(&mut chain, &input, None).unwrap();
+    let g = 10f32.powf(-6.0 / 20.0);
+    for (o, i) in output.channel(0)[128..].iter().zip(&input.channel(0)[..2000 - 128]) {
+        assert!((o - i * g).abs() < 1e-6, "{o} is not {i} delayed by 128 at -6 dB");
+    }
+}
