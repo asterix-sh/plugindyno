@@ -31,7 +31,7 @@ pub fn delay(input: &[f32], output: &[f32], longest: usize) -> Option<f64> {
 
 /// Where the output first follows the input, in whole samples: the first lag of the plugin's impulse response,
 /// found by dividing the output's spectrum by the input's, that stands clear of both a thousandth of its peak and
-/// twice the loudest of its negative lags, where only hiss and noise can be. A pure delay starts where it peaks; a
+/// twice the loudest of its negative lags, where only hiss and noise can be, then followed back down its rise. A pure delay starts where it peaks; a
 /// filter starts on time and peaks later, by its own group delay, and a steep one rises over its first samples, which
 /// a cross-correlation's sidelobes would hide; a linear-phase one starts well before its centre. `None` when nothing
 /// in the output follows the input.
@@ -39,12 +39,13 @@ pub fn onset(input: &[f32], output: &[f32], longest: usize) -> Option<f64> {
     let n = (input.len() + output.len()).next_power_of_two();
     let widen = |x: &[f32]| x.iter().map(|&v| v as f64).collect::<Vec<_>>();
     let (x, y) = (forward(&widen(input), n), forward(&widen(output), n));
-    // A small floor under the input's power keeps the few bins where white noise is nearly silent from blowing up.
+    // A small floor under the input's power keeps the few bins where white noise is nearly silent from blowing up;
+    // any more smears error over every lag, which buries a steep filter's first samples.
     let mean = x.iter().map(|c| c.norm_sqr()).sum::<f64>() / x.len() as f64;
     let mut h: Vec<_> = x
         .iter()
         .zip(&y)
-        .map(|(x, y)| y * x.conj() / (x.norm_sqr() + 1e-3 * mean))
+        .map(|(x, y)| y * x.conj() / (x.norm_sqr() + 1e-6 * mean))
         .collect();
     let inverse = RealFftPlanner::<f64>::new().plan_fft_inverse(n);
     let mut response = inverse.make_output_vec();
@@ -58,7 +59,14 @@ pub fn onset(input: &[f32], output: &[f32], longest: usize) -> Option<f64> {
     }
     let noise = response[n - longest..].iter().fold(0f64, |m, v| m.max(v.abs()));
     let floor = (peak * 1e-3).max(noise * 2.0);
-    ahead.iter().position(|v| v.abs() >= floor).map(|lag| lag as f64)
+    let mut lag = ahead.iter().position(|v| v.abs() >= floor)?;
+    // A steep filter rises from far below a thousandth of its peak, the further the higher the rate: follow its rise
+    // back while it stays clear of the noise and of rounding, and keeps falling as it goes.
+    let quiet = (peak * 1e-6).max(noise * 2.0);
+    while lag > 0 && ahead[lag - 1].abs() >= quiet && ahead[lag - 1].abs() <= ahead[lag].abs() {
+        lag -= 1;
+    }
+    Some(lag as f64)
 }
 
 #[cfg(test)]
@@ -110,13 +118,40 @@ mod tests {
                 *v = state;
             }
         }
-        assert!(onset(&x, &steep, 4800).unwrap() <= 1.0);
+        assert_eq!(onset(&x, &steep, 4800), Some(0.0));
         let hissy: Vec<f32> = delayed(&x, 48)
             .iter()
             .zip(white_noise(-30.0, x.len(), 9))
             .map(|(a, b)| a + b)
             .collect();
         assert_eq!(onset(&x, &hissy, 4800), Some(48.0));
+    }
+
+    #[test]
+    fn a_steep_band_pass_starts_on_time_at_every_rate() {
+        // Eighth order: fourth-order Butterworth high and low passes, 300 Hz to 3 kHz, as a radio's band. Its first
+        // sample is tiny, and the tinier the higher the rate, yet it is the output and starts at time zero.
+        for rate in [44100.0, 48000.0, 96000.0, 192000.0] {
+            let x = white_noise(-20.0, rate as usize, 3);
+            let longest = rate as usize / 10;
+            let stages = [
+                crate::Biquad::high_pass(300.0, 0.5412, rate),
+                crate::Biquad::high_pass(300.0, 1.3066, rate),
+                crate::Biquad::low_pass(3000.0, 0.5412, rate),
+                crate::Biquad::low_pass(3000.0, 1.3066, rate),
+            ];
+            // Silence after the noise, as the measurement sends, so the filter's tail is heard out.
+            let mut y: Vec<f64> = x
+                .iter()
+                .map(|&v| v as f64)
+                .chain(std::iter::repeat_n(0.0, longest))
+                .collect();
+            for stage in &stages {
+                y = stage.process(&y);
+            }
+            let y: Vec<f32> = y.iter().map(|&v| v as f32).collect();
+            assert_eq!(onset(&x, &y, longest), Some(0.0), "at {rate} Hz");
+        }
     }
 
     #[test]
