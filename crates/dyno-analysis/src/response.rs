@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
 use crate::fft::forward;
-use crate::{Limits, Metric, convolve};
+use crate::{Limit, Limits, Metric, convolve};
 
 /// Points on each curve against log frequency.
 const POINTS: usize = 800;
@@ -24,6 +24,47 @@ pub struct ResponseAnalysis {
     /// linear-phase plugin rings ahead shows.
     pub impulse: Vec<f64>,
     pub impulse_start: f64,
+}
+
+/// Above this much of the output left unexplained, the plugin is not acting as a filter.
+const UNEXPLAINED_DB: f64 = -20.0;
+
+/// The limits a response is held to when a spec sets none.
+pub fn default_response_limits() -> Limits {
+    let why = "a default: above it the plugin is not acting as a filter (it moves pitch, changes over time or \
+               distorts), so the curves here do not describe it";
+    [("response.unexplained_db".to_owned(), Limit::max(UNEXPLAINED_DB, why))]
+        .into_iter()
+        .collect()
+}
+
+/// How loud what is left of `output` is, against `output`, once `input` put through the impulse response `ir`
+/// (which starts `before` samples ahead of time zero) is taken away, counting only `band`: below where a sweep
+/// starts its response is a guess, which a plugin boosting the lows would make loud. Very low for a filter; near
+/// 0 dB when no filter could have made the output.
+fn unexplained_db(input: &[f32], output: &[f32], ir: &[f64], before: usize, rate: f64, band: (f64, f64)) -> f64 {
+    let n = (output.len().max(input.len()) + ir.len()).next_power_of_two();
+    let wide = |x: &[f32]| x.iter().map(|&v| v as f64).collect::<Vec<_>>();
+    // What comes ahead of time zero wrapped round to the end, so the product below is a convolution in time.
+    let mut circular = vec![0.0; n];
+    circular[..ir.len() - before].copy_from_slice(&ir[before..]);
+    circular[n - before..].copy_from_slice(&ir[..before]);
+    let (x, y, h) = (
+        forward(&wide(input), n),
+        forward(&wide(output), n),
+        forward(&circular, n),
+    );
+    let resolution = rate / n as f64;
+    let (mut left, mut all) = (0.0, 0.0);
+    for k in (band.0 / resolution).ceil() as usize..=((band.1 / resolution) as usize).min(n / 2) {
+        left += (y[k] - x[k] * h[k]).norm_sqr();
+        all += y[k].norm_sqr();
+    }
+    if all <= 0.0 {
+        f64::NEG_INFINITY
+    } else {
+        10.0 * (left / all).max(1e-30).log10()
+    }
 }
 
 /// The impulse response a sweep's output holds: `output` convolved with the sweep's `inverse`, from `before`
@@ -115,15 +156,39 @@ pub fn analyse_response(
     let frequencies: Vec<f64> = (0..POINTS)
         .map(|i| from * (to / from).powf(i as f64 / (POINTS - 1) as f64))
         .collect();
-    let magnitude_db = frequencies.iter().map(|&f| db(response_at(f))).collect();
+    let magnitude_db: Vec<f64> = frequencies.iter().map(|&f| db(response_at(f))).collect();
     let phase_deg = frequencies.iter().map(|&f| response_at(f).arg().to_degrees()).collect();
     let group_delay_ms = frequencies.iter().map(|&f| delay_at(f)).collect();
 
+    let defaults = default_response_limits();
     let mut metrics = Vec::new();
     let mut push = |m: Metric| {
-        let judged = m.clone().judged(limits.get(&m.id));
+        let judged = m.clone().judged(limits.get(&m.id).or_else(|| defaults.get(&m.id)));
         metrics.push(judged);
     };
+    // The response measured, back as an impulse from `before` samples ahead of time zero, to see how much of the
+    // output it accounts for.
+    let circular_ir = crate::fft::inverse(&h, n);
+    let measured_ir: Vec<f64> = circular_ir[n - before..]
+        .iter()
+        .chain(&circular_ir[..after])
+        .copied()
+        .collect();
+    push(Metric::new(
+        "response.unexplained_db",
+        "Unexplained by a filter",
+        unexplained_db(
+            input,
+            output,
+            &measured_ir,
+            before,
+            rate,
+            ((2.0 * from).max(20.0), to.min(20000.0)),
+        ),
+        "dB",
+        "how loud the output is once the sweep through the response measured is taken from it, against the output: \
+         very low for a filter, near 0 dB for a plugin that moves pitch or changes over time",
+    ));
     let reference_db = db(response_at(1000.0));
     push(
         Metric::new(
@@ -138,9 +203,19 @@ pub fn analyse_response(
 
     let bin = |f: f64| ((f / resolution).round() as usize).clamp(1, h.len() - 1);
     let audible = bin(20f64.max(from))..=bin(20000f64.min(to));
+    // Flat is the level most of the band sits at: the median over log-spaced frequencies, so each octave counts the
+    // same. Measured from 1 kHz instead, a bell at 1 kHz would read as a cut everywhere else.
+    let mut levels: Vec<f64> = frequencies
+        .iter()
+        .zip(&magnitude_db)
+        .filter(|(f, m)| (20.0..=20000.0).contains(*f) && m.is_finite())
+        .map(|(_, &m)| m)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    let flat_db = levels.get(levels.len() / 2).copied().unwrap_or(reference_db);
     if let Some((k, deviation)) = audible
         .clone()
-        .map(|k| (k, bin_db[k] - reference_db))
+        .map(|k| (k, bin_db[k] - flat_db))
         .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
     {
         push(
@@ -149,7 +224,7 @@ pub fn analyse_response(
                 "Largest deviation from flat",
                 deviation,
                 "dB",
-                "the furthest the response strays from its level at 1 kHz, 20 Hz to 20 kHz",
+                "the furthest the response strays from the level most of 20 Hz to 20 kHz sits at (its median)",
             )
             .at(k as f64 * resolution),
         );
@@ -256,6 +331,42 @@ mod tests {
         assert!(metric(&a, "low.minus_3db_hz").is_none() && metric(&a, "high.minus_3db_hz").is_none());
         let peak = a.impulse.iter().fold(0f64, |m, v| m.max(v.abs()));
         assert!((peak - 0.5).abs() < 0.02, "the impulse peaks near the gain, not {peak}");
+    }
+
+    #[test]
+    fn a_bell_reads_as_a_boost_not_a_cut_everywhere_else() {
+        let bell = Biquad::peaking(1000.0, 2.0, 6.0, RATE);
+        let a = through(|x| bell.process(x));
+        let deviation = metric(&a, "response.deviation_db").unwrap();
+        // A touch under 6: the bell's skirts lift the median a little.
+        assert!((deviation - 6.0).abs() < 0.1, "{deviation} dB, not +6");
+    }
+
+    #[test]
+    fn a_filter_explains_its_output_and_a_frequency_shift_does_not() {
+        let filters = Biquad::low_shelf(200.0, FRAC_1_SQRT_2, 6.0, RATE);
+        let filtered = through(|x| filters.process(x));
+        let left = metric(&filtered, "response.unexplained_db").unwrap();
+        assert!(left < -40.0, "a filter leaves {left} dB unexplained");
+
+        // Ring modulation moves every frequency, as a pitch shifter does: no impulse response makes it.
+        let shifted = through(|x| {
+            x.iter()
+                .enumerate()
+                .map(|(t, v)| v * (TAU * 100.0 * t as f64 / RATE).cos())
+                .collect()
+        });
+        let m = shifted
+            .metrics
+            .iter()
+            .find(|m| m.id == "response.unexplained_db")
+            .unwrap();
+        assert!(
+            m.value > UNEXPLAINED_DB,
+            "a frequency shift leaves only {} dB unexplained",
+            m.value
+        );
+        assert_eq!(m.verdict, crate::Verdict::Fail);
     }
 
     #[test]

@@ -68,7 +68,11 @@ pub fn analyse_step(
 
     // The defaults are a compressor's: its gain falls when the level rises. An expander, gate or noise suppressor
     // does the opposite, and turning the quiet part down after the step is its job, so it is held to no defaults.
-    let defaults = if hold_db < before_db { default_step_limits() } else { Limits::new() };
+    let defaults = if hold_db < before_db {
+        default_step_limits()
+    } else {
+        Limits::new()
+    };
     let limit = |id: &str| limits.get(id).or_else(|| defaults.get(id));
     let mut metrics = Vec::new();
     let mut push = |m: Metric| {
@@ -334,7 +338,11 @@ mod tests {
         let settle = a.metrics.iter().find(|m| m.id == "release.settle_ms").unwrap();
         assert!(settle.value > 0.9 * step.after * 1000.0, "{}", settle.value);
         assert!(settle.about.starts_with("not settled"), "{}", settle.about);
-        assert!(metric(&a, "release.recovery_db") < -0.5, "{}", metric(&a, "release.recovery_db"));
+        assert!(
+            metric(&a, "release.recovery_db") < -0.5,
+            "{}",
+            metric(&a, "release.recovery_db")
+        );
     }
 
     #[test]
@@ -343,7 +351,11 @@ mod tests {
         let step = Step::default();
         let (input, output, up, down) = through(&step, -6.0, 0.002, 0.002, 20.0);
         let a = analyse_step(&input, &output, step.frequency, RATE, up, down, &Limits::new());
-        assert!(a.metrics.iter().all(|m| m.verdict != crate::Verdict::Fail), "{:#?}", a.metrics);
+        assert!(
+            a.metrics.iter().all(|m| m.verdict != crate::Verdict::Fail),
+            "{:#?}",
+            a.metrics
+        );
     }
 
     #[test]

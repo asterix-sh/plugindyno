@@ -5,6 +5,9 @@ use crate::{Audio, Plugin, Result};
 
 /// What a measurement needs of what it measures: one plugin, or several in a row.
 pub trait Processor {
+    /// What to call it in figures and findings: a plugin by its own name, as `describe` gives it; plugins in a row
+    /// joined by " + ".
+    fn name(&self) -> String;
     /// The latency reported, in samples: for plugins in a row, all of theirs added.
     fn latency(&self) -> i64;
     /// How many channels the first plugin takes in.
@@ -24,6 +27,10 @@ pub trait Processor {
 }
 
 impl Processor for Plugin {
+    fn name(&self) -> String {
+        self.info().name.clone()
+    }
+
     fn latency(&self) -> i64 {
         self.info().latency
     }
@@ -93,6 +100,10 @@ where
     P: DerefMut,
     P::Target: Processor,
 {
+    fn name(&self) -> String {
+        self.0.iter().map(|p| p.name()).collect::<Vec<_>>().join(" + ")
+    }
+
     fn latency(&self) -> i64 {
         self.0.iter().map(|p| p.latency()).sum()
     }

@@ -87,6 +87,10 @@ impl Unit {
 }
 
 impl Processor for Unit {
+    fn name(&self) -> String {
+        self.shared().name()
+    }
+
     fn latency(&self) -> i64 {
         self.shared().latency()
     }
@@ -153,7 +157,11 @@ pub fn open(plugin: PluginRef) -> Result<(Session, Receiver<Event>), String> {
     }
     let (info, parameters) = loaded.describe().map_err(|e| e.to_string())?;
     let session = Session {
-        plugin,
+        // A plugin loaded by path is named by its file until it is loaded; then by its own name.
+        plugin: PluginRef {
+            name: info.name.clone(),
+            ..plugin
+        },
         parameters,
         latency: info.latency,
         handle: Arc::new(Mutex::new(Unit::Plugin(Box::new(loaded)))),
@@ -189,14 +197,6 @@ fn series(chain: &[Session]) -> Result<Series<MutexGuard<'_, Unit>>, String> {
         .map(Series)
 }
 
-fn names(chain: &[Session]) -> String {
-    chain
-        .iter()
-        .map(|s| s.plugin.name.as_str())
-        .collect::<Vec<_>>()
-        .join(" + ")
-}
-
 /// Measures A's plugins in a row, and B's beside them when there are any; a null against the reference takes A
 /// from B. Run in the background.
 pub fn run(a: &[Session], b: Option<&[Session]>, request: &Request) -> Result<Measured, String> {
@@ -205,20 +205,15 @@ pub fn run(a: &[Session], b: Option<&[Session]>, request: &Request) -> Result<Me
     {
         let b = b.ok_or("choose a plugin for B to null A against")?;
         let (mut first, mut second) = (series(a)?, series(b)?);
-        return null_pair(
-            &mut first,
-            &names(a),
-            &mut second,
-            &names(b),
-            null,
-            RATE,
-            &Limits::new(),
-        )
-        .map_err(|e| e.to_string());
+        let (ours, theirs) = (first.name(), second.name());
+        return null_pair(&mut first, &ours, &mut second, &theirs, null, RATE, &Limits::new())
+            .map_err(|e| e.to_string());
     }
 
     let one = |chain: &[Session]| -> Result<Measured, String> {
-        measure(&mut series(chain)?, &names(chain), request, RATE, &Limits::new()).map_err(|e| e.to_string())
+        let mut chain = series(chain)?;
+        let name = chain.name();
+        measure(&mut chain, &name, request, RATE, &Limits::new()).map_err(|e| e.to_string())
     };
     let measured = one(a)?;
     Ok(match b {
