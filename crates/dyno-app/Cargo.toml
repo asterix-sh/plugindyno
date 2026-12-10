@@ -1,0 +1,19 @@
+[package]
+name = "dyno-app"
+description = "Plugin Dyno's window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dyno-app"
+path = "src/main.rs"
+
+[dependencies]
+dyno-plot = { path = "../dyno-plot" }
+# Pre-1.0 and breaking on every release: pinned exactly, moved on purpose.
+gpui = "=0.3.0"
+# font-kit is off by default, and without it the Mac draws no text at all.
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }

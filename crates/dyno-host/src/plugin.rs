@@ -1,0 +1,228 @@
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Audio, Error, Helper, Result};
+
+const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+const WARM_UP_LIMIT: Duration = Duration::from_secs(5);
+
+/// What a plugin says about itself.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Info {
+    pub name: String,
+    pub manufacturer: String,
+    pub version: String,
+    pub format: String,
+    /// The bundle's path for a VST3, the component's identifier for an Audio Unit.
+    pub id: String,
+    pub category: String,
+    pub inputs: Vec<Bus>,
+    pub outputs: Vec<Bus>,
+    /// The latency the plugin reports, in samples. Read it again after `prepare`: many report only then.
+    pub latency: i64,
+    /// Seconds of sound after the input stops; `None` when the plugin says it never stops (Auto-Tune does).
+    pub tail: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Bus {
+    pub name: String,
+    pub channels: usize,
+    pub layout: String,
+    pub enabled: bool,
+    pub main: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Parameter {
+    pub index: usize,
+    /// The format's own id for the parameter (a number for VST3 and AU), when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub label: String,
+    /// Normalised, 0 to 1.
+    pub value: f32,
+    pub text: String,
+    pub default: f32,
+    pub default_text: String,
+    pub steps: i64,
+    pub discrete: bool,
+    pub boolean: bool,
+    pub automatable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetResult {
+    pub index: usize,
+    pub name: String,
+    pub value: f32,
+    pub text: String,
+}
+
+/// A plugin found installed, not loaded.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Listed {
+    pub format: String,
+    pub name: String,
+    pub id: String,
+}
+
+/// The plugins installed where each format looks, read without loading any. `format` is "vst3" or "au", or
+/// `None` for both.
+pub fn list(helper: &Path, format: Option<&str>) -> Result<Vec<Listed>> {
+    let mut helper = Helper::start(helper)?;
+    let mut request = json!({ "cmd": "list" });
+    if let Some(format) = format {
+        request["format"] = json!(format);
+    }
+    let (answer, _) = helper.request(request, None, LOAD_TIMEOUT)?;
+    parse(&answer["plugins"])
+}
+
+/// One plugin in its own helper process.
+pub struct Plugin {
+    helper: Helper,
+    info: Info,
+    rate: f64,
+    block: usize,
+    timeout: Duration,
+}
+
+impl Plugin {
+    /// Starts a helper and loads `plugin` into it: `vst3:Name`, `vst3:/path/To.vst3`, `/path/To.vst3`, `au:Name` or
+    /// `au:aufx,Subt,Manu`.
+    pub fn load(helper: &Path, plugin: &str, rate: f64, block: usize) -> Result<Self> {
+        let mut helper = Helper::start(helper)?;
+        let (answer, _) = helper.request(
+            json!({ "cmd": "load", "plugin": plugin, "rate": rate, "block": block }),
+            None,
+            LOAD_TIMEOUT,
+        )?;
+        let info = parse(&answer)?;
+        Ok(Self {
+            helper,
+            info,
+            rate,
+            block,
+            timeout: COMMAND_TIMEOUT,
+        })
+    }
+
+    pub fn info(&self) -> &Info {
+        &self.info
+    }
+
+    pub fn helper(&self) -> &Helper {
+        &self.helper
+    }
+
+    /// How long a command may take before the plugin counts as hung (15 s unless set). A render may also take five
+    /// times its own length.
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
+
+    pub fn describe(&mut self) -> Result<(Info, Vec<Parameter>)> {
+        let (answer, _) = self.helper.request(json!({ "cmd": "describe" }), None, self.timeout)?;
+        let parameters = serde_json::from_value(answer["parameters"].clone())
+            .map_err(|e| Error::Protocol(format!("parameters: {e}")))?;
+        Ok((parse(&answer)?, parameters))
+    }
+
+    /// Sets a parameter, named by its name, the format's id or its index, from the plugin's own text for a value
+    /// ("4:1", "250 µs", "-6 dB").
+    pub fn set_text(&mut self, parameter: &str, text: &str) -> Result<SetResult> {
+        self.set(json!({ "cmd": "set", "param": parameter, "text": text }))
+    }
+
+    /// Sets a parameter to a normalised value, 0 to 1.
+    pub fn set_value(&mut self, parameter: &str, value: f32) -> Result<SetResult> {
+        self.set(json!({ "cmd": "set", "param": parameter, "value": value }))
+    }
+
+    fn set(&mut self, request: Value) -> Result<SetResult> {
+        let (answer, _) = self.helper.request(request, None, self.timeout)?;
+        parse(&answer)
+    }
+
+    /// Readies the plugin to render: main buses at `channels` (1 or 2), others off where it allows, and told it is
+    /// bouncing offline unless `realtime`.
+    pub fn prepare(&mut self, rate: f64, block: usize, channels: usize, realtime: bool) -> Result<&Info> {
+        let (answer, _) = self.helper.request(
+            json!({ "cmd": "prepare", "rate": rate, "block": block, "channels": channels, "realtime": realtime }),
+            None,
+            self.timeout,
+        )?;
+        self.info = parse(&answer)?;
+        self.rate = rate;
+        self.block = block;
+        Ok(&self.info)
+    }
+
+    /// Puts `input` through the plugin in blocks of the prepared size, or of `block` if smaller.
+    pub fn render(&mut self, input: &Audio, block: Option<usize>) -> Result<Audio> {
+        let mut request = json!({ "cmd": "render" });
+        if let Some(block) = block {
+            request["block"] = json!(block);
+        }
+
+        // Offline rendering is usually far faster than real time; five times real time is a hang.
+        let real_time = Duration::from_secs_f64(input.frames as f64 / self.rate);
+        let (answer, audio) = self
+            .helper
+            .request(request, Some(input), self.timeout.max(real_time * 5))?;
+        if let Some(latency) = answer["latency"].as_i64() {
+            self.info.latency = latency;
+        }
+        audio.ok_or_else(|| Error::Protocol("render answered without audio".into()))
+    }
+
+    pub fn reset(&mut self) -> Result<()> {
+        self.helper
+            .request(json!({ "cmd": "reset" }), None, self.timeout)
+            .map(|_| ())
+    }
+
+    /// Some plugins give silence for a while after preparing (UADx Audio Units wait for their engine, about a
+    /// quarter of a second of wall-clock time, however fast they are fed). Probes with a quiet tone until sound
+    /// comes back, then resets. Returns how long that took, or `None` if it stayed silent: a plugin that is not
+    /// signed in, or one that only makes sound from MIDI.
+    pub fn warm_up(&mut self) -> Result<Option<Duration>> {
+        let channels = self.info.inputs.first().map_or(2, |b| b.channels.max(1));
+        let probe = Audio::repeated(&sine(1000.0, -20.0, self.block, self.rate), channels);
+        let started = Instant::now();
+
+        let result = loop {
+            if self.render(&probe, None)?.peak() > 0.0 {
+                break Some(started.elapsed());
+            }
+            if started.elapsed() > WARM_UP_LIMIT {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+
+        self.reset()?;
+        Ok(result)
+    }
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(answer: &Value) -> Result<T> {
+    serde_json::from_value(answer.clone()).map_err(|e| Error::Protocol(format!("{e} in {answer}")))
+}
+
+/// A sine at `db` dBFS peak.
+pub(crate) fn sine(frequency: f64, db: f64, frames: usize, rate: f64) -> Vec<f32> {
+    let amplitude = 10f64.powf(db / 20.0);
+    (0..frames)
+        .map(|i| (amplitude * (std::f64::consts::TAU * frequency * i as f64 / rate).sin()) as f32)
+        .collect()
+}
