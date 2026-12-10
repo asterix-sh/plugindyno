@@ -2,6 +2,8 @@
 //! gives back a [`Measured`]: its numbers, each judged against a limit, and its figures. The window, the command line
 //! and MCP all go through here, so a measurement is the same wherever it is run.
 
+mod decay;
+mod response;
 mod step;
 
 use dyno_analysis::{Limits, Metric, Verdict};
@@ -9,24 +11,35 @@ use dyno_host::{Audio, Error, Plugin};
 use dyno_plot::{Figure, Role};
 use serde::{Deserialize, Serialize};
 
+pub use decay::Decay;
+pub use response::Response;
+
 /// What to measure, and with what signal. Each kind's settings have defaults, so `{"kind": "step"}` is enough.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     /// A level step through a dynamics plugin: the gain envelope's attack and release.
     Step(#[serde(default)] dyno_signal::Step),
+    /// A log sweep: the plugin's frequency, phase and impulse response, at one level or several.
+    Response(#[serde(default)] Response),
+    /// A long log sweep and what follows it: how a tail dies away, overall and by octave.
+    Decay(#[serde(default)] Decay),
 }
 
 impl Request {
     pub fn kind(&self) -> &'static str {
         match self {
             Request::Step(_) => "step",
+            Request::Response(_) => "response",
+            Request::Decay(_) => "decay",
         }
     }
 
     pub fn title(&self) -> &'static str {
         match self {
             Request::Step(_) => "Level step",
+            Request::Response(_) => "Frequency response",
+            Request::Decay(_) => "Decay",
         }
     }
 }
@@ -96,6 +109,8 @@ pub fn measure(
 ) -> Result<Measured, Error> {
     match request {
         Request::Step(settings) => step::measure(plugin, name, request, settings, rate, limits),
+        Request::Response(settings) => response::measure(plugin, name, request, settings, rate, limits),
+        Request::Decay(settings) => decay::measure(plugin, name, request, settings, rate, limits),
     }
 }
 
