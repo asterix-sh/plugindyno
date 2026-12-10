@@ -3,8 +3,10 @@
 
 mod figure;
 mod scale;
+mod svg;
 mod thin;
 
 pub use figure::{Axis, AxisKind, Figure, Heat, LimitLine, Mark, Role, Trace};
 pub use scale::{Scale, Tick};
+pub use svg::to_svg;
 pub use thin::{Column, thin};

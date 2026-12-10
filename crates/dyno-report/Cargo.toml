@@ -1,0 +1,16 @@
+[package]
+name = "dyno-report"
+description = "Writes Plugin Dyno's reports: JSON, a summary and every figure as SVG and PNG"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dyno-analysis = { path = "../dyno-analysis" }
+dyno-measure = { path = "../dyno-measure" }
+dyno-plot = { path = "../dyno-plot" }
+resvg = "0.51"
+serde.workspace = true
+serde_json.workspace = true
