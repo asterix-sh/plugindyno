@@ -95,6 +95,11 @@ fn an_agent_measures_a_plugin_and_sees_its_faults() {
             .contains("[release.undershoot_db]")
     );
     assert!(out.join("report.json").exists() && out.join("compact.json").exists());
+    // Named as dyno measure names it, so its files are where the command line's would be.
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(out.join("report.json")).unwrap()).unwrap();
+    assert_eq!(written["measurements"][0]["name"], "Level step");
+    assert!(out.join("level-step.gain.svg").exists());
+    // By its kind too, as before.
     let closer = ask(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
         "name": "curve", "arguments": {"dir": out, "measurement": "step", "figure": "gain",
             "trace": "DynoCompFaulty", "from": 0.45, "to": 0.6, "points": 20}}}))
@@ -112,6 +117,14 @@ fn an_agent_measures_a_plugin_and_sees_its_faults() {
         "name": "measure", "arguments": {"kind": "step", "plugin": fixture("DynoCrash")}}}))
     .unwrap();
     assert_eq!(refused["result"]["isError"], true, "a crash is an error, never a pass");
+
+    let listed = ask(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {
+        "name": "list_plugins", "arguments": {"format": "VST3"}}}))
+    .unwrap();
+    assert_eq!(
+        listed["result"]["isError"], true,
+        "a format it does not know is not an empty list"
+    );
 
     drop(ask);
     let progress: Vec<&str> = notes

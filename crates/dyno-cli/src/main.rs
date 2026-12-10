@@ -114,7 +114,8 @@ enum Command {
     Curve {
         /// A report folder from dyno measure, dyno run or MCP.
         dir: PathBuf,
-        /// The measurement, by its name in the report (its kind, for dyno measure).
+        /// The measurement, by its name in the report: a spec's name for it, or its title for dyno measure ("Level
+        /// step"). Its kind ("step") finds it too.
         measurement: String,
         /// The figure's id, as compact.json lists them: magnitude, gain, spectrum.
         figure: String,
@@ -328,14 +329,16 @@ fn report(cli: &Cli, result: Result<Found, Problem>) -> ExitCode {
     }
 }
 
-fn plugins(helper: &std::path::Path, format: Option<&str>) -> Result<Found, Problem> {
-    if let Some(f) = format
-        && f != "vst3"
-        && f != "au"
-    {
-        return Err(Problem::usage(format!("--format is vst3 or au, not {f}")));
+/// A format to list, as the helper names them: anything else would list nothing.
+fn check_format(format: Option<&str>) -> Result<(), Problem> {
+    match format {
+        Some(f) if f != "vst3" && f != "au" => Err(Problem::usage(format!("format is vst3 or au, not {f}"))),
+        _ => Ok(()),
     }
+}
 
+fn plugins(helper: &std::path::Path, format: Option<&str>) -> Result<Found, Problem> {
+    check_format(format)?;
     let mut listed = dyno_host::list(helper, format)?;
     listed.sort_by(|a, b| {
         a.name

@@ -109,7 +109,8 @@ pub struct ReportParams {
 pub struct CurveParams {
     /// A report folder written by measure or run_spec.
     dir: String,
-    /// The measurement, by its name in the report (its kind, for measure).
+    /// The measurement, by its name in the report: a spec's name for it, or its title for measure ("Level step").
+    /// Its kind ("step") finds it too.
     measurement: String,
     /// The figure's id, as the compact JSON lists them: magnitude, gain, spectrum.
     figure: String,
@@ -182,6 +183,9 @@ impl Dyno {
         description = "List the audio plugins installed on this machine (VST3 and Audio Unit), without loading any."
     )]
     async fn list_plugins(&self, Parameters(p): Parameters<ListParams>) -> Result<CallToolResult, ErrorData> {
+        if let Err(problem) = crate::check_format(p.format.as_deref()) {
+            return Ok(failed(problem.message));
+        }
         let helper = self.helper.clone();
         let listed = blocking(move || dyno_host::list(&helper, p.format.as_deref())).await?;
         Ok(match listed {
@@ -257,8 +261,12 @@ impl Dyno {
                 &limits,
                 &setup,
             )?;
-            // Written, as dyno measure writes it, so curve can read any part of it after.
-            let report = dyno_report::Report::new(&p.plugin, p.reference.as_deref(), vec![(p.kind, measured.clone())]);
+            // Written, as dyno measure writes it and names it, so curve can read any part of it after.
+            let report = dyno_report::Report::new(
+                &p.plugin,
+                p.reference.as_deref(),
+                vec![(request.title().to_owned(), measured.clone())],
+            );
             let found = measure::finish(report, p.out.map(PathBuf::from))?;
             let dir = PathBuf::from(found.json["dir"].as_str().unwrap_or_default());
             Ok((measured, dir))

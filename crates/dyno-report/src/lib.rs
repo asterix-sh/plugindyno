@@ -56,7 +56,7 @@ pub struct Tool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
-    /// The name a spec gave it, or its kind.
+    /// The name a spec gave it, or its title ("Level step") when measured alone.
     pub name: String,
     #[serde(flatten)]
     pub measured: Measured,
