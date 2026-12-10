@@ -415,9 +415,11 @@ juce::var Host::prepare (const juce::var& request)
     p.setRateAndBufferSizeDetails (rate, block);
     p.prepareToPlay (rate, block);
 
-    // A VST3 that changes its latency in prepareToPlay tells the host through the message thread. Anything posted
-    // there before this empty call has run once it returns, so the latency read below is the new one.
-    onMessageThread ([] {});
+    // A VST3 that changes its latency in prepareToPlay says so through its own copy of JUCE's message queue, a
+    // different queue on the same run loop as ours, so the two are not ordered. One pass of the loop delivers the
+    // plugin's notice, which posts the host's update to our queue; a second pass runs that. Three, for margin.
+    for (int pass = 0; pass < 3; ++pass)
+        onMessageThread ([] {});
 
     prepared = true;
     blockSize = block;
