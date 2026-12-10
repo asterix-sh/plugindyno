@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// What a number found means against its limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +47,7 @@ pub struct Metric {
     pub id: String,
     /// What a person calls it: "Attack overshoot", "Release dip".
     pub name: String,
+    #[serde(deserialize_with = "nullable")]
     pub value: f64,
     pub unit: String,
     /// Where in the measurement it was found: seconds from the start, for a level step.
@@ -60,6 +61,11 @@ pub struct Metric {
     /// The same number measured on the reference plugin, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<f64>,
+}
+
+/// A value read back with `null` as NaN: JSON has no NaN, so a number that could not be worked out is written as null.
+fn nullable<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
 }
 
 impl Metric {

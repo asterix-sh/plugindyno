@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Scale;
 
@@ -116,8 +116,19 @@ pub enum Role {
 pub struct Trace {
     pub name: String,
     pub role: Role,
+    #[serde(deserialize_with = "values")]
     pub xs: Vec<f64>,
+    #[serde(deserialize_with = "values")]
     pub ys: Vec<f64>,
+}
+
+/// Values read back with `null` as NaN. JSON has no NaN or infinity, so they are written as null: a gain of -inf
+/// dB before any signal arrives, a level of silence.
+fn values<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
+    Ok(Vec::<Option<f64>>::deserialize(d)?
+        .into_iter()
+        .map(|v| v.unwrap_or(f64::NAN))
+        .collect())
 }
 
 impl Trace {
@@ -153,6 +164,7 @@ pub struct Mark {
 pub struct Heat {
     pub xs: Vec<f64>,
     pub ys: Vec<f64>,
+    #[serde(deserialize_with = "values")]
     pub values: Vec<f64>,
     pub unit: String,
     /// The value drawn darkest and brightest.
