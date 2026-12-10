@@ -36,21 +36,8 @@ pub fn delay(input: &[f32], output: &[f32], longest: usize) -> Option<f64> {
 /// a cross-correlation's sidelobes would hide; a linear-phase one starts well before its centre. `None` when nothing
 /// in the output follows the input.
 pub fn onset(input: &[f32], output: &[f32], longest: usize) -> Option<f64> {
-    let n = (input.len() + output.len()).next_power_of_two();
-    let widen = |x: &[f32]| x.iter().map(|&v| v as f64).collect::<Vec<_>>();
-    let (x, y) = (forward(&widen(input), n), forward(&widen(output), n));
-    // A small floor under the input's power keeps the few bins where white noise is nearly silent from blowing up;
-    // any more smears error over every lag, which buries a steep filter's first samples.
-    let mean = x.iter().map(|c| c.norm_sqr()).sum::<f64>() / x.len() as f64;
-    let mut h: Vec<_> = x
-        .iter()
-        .zip(&y)
-        .map(|(x, y)| y * x.conj() / (x.norm_sqr() + 1e-6 * mean))
-        .collect();
-    let inverse = RealFftPlanner::<f64>::new().plan_fft_inverse(n);
-    let mut response = inverse.make_output_vec();
-    inverse.process(&mut h, &mut response).expect("lengths match the plan");
-
+    let response = response(input, output);
+    let n = response.len();
     let longest = longest.min(n / 2 - 1);
     let ahead = &response[..=longest];
     let peak = ahead.iter().fold(0f64, |m, v| m.max(v.abs()));
@@ -67,6 +54,44 @@ pub fn onset(input: &[f32], output: &[f32], longest: usize) -> Option<f64> {
         lag -= 1;
     }
     Some(lag as f64)
+}
+
+/// How much of the plugin's impulse response, over lags from 0 to `longest`, comes within `within` samples after
+/// `start`: nearly all of it for a delay, and a small part for echoes and a tail, whose late start is their own
+/// sound rather than a delay a host should take off. What does not follow the input the same way throughout (a delay
+/// that wanders, hiss) spreads over every lag, the negative ones too, where nothing that follows the input can be,
+/// so as much as they hold is not counted.
+pub fn share_near(input: &[f32], output: &[f32], longest: usize, start: usize, within: usize) -> f64 {
+    let response = response(input, output);
+    let n = response.len();
+    let longest = longest.min(n / 2 - 1);
+    let ahead = &response[..=longest];
+    let energy = |x: &[f64]| x.iter().map(|v| v * v).sum::<f64>();
+    let follows = energy(ahead) - energy(&response[n - longest..]);
+    if follows <= 0.0 {
+        return 0.0;
+    }
+    (energy(&ahead[start.min(longest)..(start + within).min(longest + 1)]) / follows).min(1.0)
+}
+
+/// The plugin's impulse response, found by dividing the output's spectrum by the input's: lags from 0 up, the
+/// negative ones wrapped round to the end.
+fn response(input: &[f32], output: &[f32]) -> Vec<f64> {
+    let n = (input.len() + output.len()).next_power_of_two();
+    let widen = |x: &[f32]| x.iter().map(|&v| v as f64).collect::<Vec<_>>();
+    let (x, y) = (forward(&widen(input), n), forward(&widen(output), n));
+    // A small floor under the input's power keeps the few bins where white noise is nearly silent from blowing up;
+    // any more smears error over every lag, which buries a steep filter's first samples.
+    let mean = x.iter().map(|c| c.norm_sqr()).sum::<f64>() / x.len() as f64;
+    let mut h: Vec<_> = x
+        .iter()
+        .zip(&y)
+        .map(|(x, y)| y * x.conj() / (x.norm_sqr() + 1e-6 * mean))
+        .collect();
+    let inverse = RealFftPlanner::<f64>::new().plan_fft_inverse(n);
+    let mut response = inverse.make_output_vec();
+    inverse.process(&mut h, &mut response).expect("lengths match the plan");
+    response
 }
 
 #[cfg(test)]
@@ -152,6 +177,22 @@ mod tests {
             let y: Vec<f32> = y.iter().map(|&v| v as f32).collect();
             assert_eq!(onset(&x, &y, longest), Some(0.0), "at {rate} Hz");
         }
+    }
+
+    #[test]
+    fn a_delay_arrives_at_once_and_a_tail_does_not() {
+        let x = white_noise(-20.0, 48000, 3);
+        assert!(share_near(&x, &delayed(&x, 64), 4800, 64, 240) > 0.99);
+        // Echoes every 10 ms, each 2 dB quieter, from 25 ms on: most of them come well after the first.
+        let mut y = vec![0.0f32; x.len()];
+        for k in 0..40 {
+            let gain = 10f32.powf(-2.0 * k as f32 / 20.0);
+            for (out, v) in y.iter_mut().zip(delayed(&x, 1200 + 480 * k)) {
+                *out += gain * v;
+            }
+        }
+        let share = share_near(&x, &y, 24000, 1200, 240);
+        assert!(share < 0.5, "{share}");
     }
 
     #[test]

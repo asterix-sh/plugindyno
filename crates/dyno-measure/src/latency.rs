@@ -1,4 +1,4 @@
-use dyno_analysis::{Limit, Limits, Metric, SILENT_DB, Verdict, delay, onset, residue};
+use dyno_analysis::{Limit, Limits, Metric, SILENT_DB, Verdict, delay, onset, residue, share_near};
 use dyno_host::{Audio, Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::white_noise;
@@ -100,6 +100,9 @@ struct Run {
     span: Option<(f64, f64)>,
     /// How far the peak moves from window to window.
     moves: f64,
+    /// How much of what follows the input comes in the first `COPY_MS` after it starts, when that is too little for a
+    /// delayed copy: echoes and a tail, whose late start is the plugin's own sound.
+    tail: Option<f64>,
     reported: i64,
     output: Vec<f32>,
     /// In the smallest blocks only: the largest sample of difference between two renders of the same noise, the
@@ -131,7 +134,12 @@ pub fn measure(
 
     let worst = runs
         .iter()
-        .filter_map(|r| Some((r, missed_by(r.span?.0, r.span?.1, r.reported as f64))))
+        .filter_map(|r| {
+            let (starts, peaks) = r.span?;
+            // A tail's late start is no delay: any latency from none to where it peaks lines it up as well as another.
+            let starts = if r.tail.is_some() { 0.0 } else { starts };
+            Some((r, missed_by(starts, peaks, r.reported as f64)))
+        })
         .fold(None, |best: Option<(&Run, f64)>, x| match best {
             Some(b) if b.1.abs() >= x.1.abs() => Some(b),
             _ => Some(x),
@@ -340,7 +348,26 @@ pub fn measure(
             },
         );
     }
-    if moves >= MOVES {
+    if let Some((run, share)) = runs.iter().find_map(|r| Some((r, r.tail?))) {
+        measured.findings.insert(
+            0,
+            Finding {
+                verdict: Verdict::Info,
+                text: format!(
+                    "Only {:.0} % of what follows the input comes in the first {COPY_MS} ms after it starts, {:.0} \
+                     samples in at {} kHz: echoes and a tail, not a delayed copy. That start is the plugin's own \
+                     sound, not a delay a host should take off, so any latency reported from none to where the \
+                     output peaks is right.",
+                    share * 100.0,
+                    run.span.unwrap_or_default().0,
+                    run.rate / 1000.0
+                ),
+                metric: Some("latency.starts_samples".into()),
+                figure: None,
+                at: None,
+            },
+        );
+    } else if moves >= MOVES {
         let span = moving.span.unwrap_or_default();
         measured.findings.insert(
             0,
@@ -366,6 +393,10 @@ pub fn measure(
 
 /// A delay whose peak moves more than this from window to window moves, and says so.
 const MOVES: f64 = 1.0;
+/// A delayed copy of the input, even one that wanders, comes almost all within this long of where it starts.
+const COPY_MS: f64 = 5.0;
+/// Less than this share of the response within `COPY_MS` of its start is echoes and a tail, not a delayed copy.
+const COPY_SHARE: f64 = 0.5;
 
 fn rates(latency: &Latency) -> Vec<f64> {
     let mut rates = latency.rates.clone();
@@ -438,6 +469,18 @@ fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Err
                 .fold(None, |least: Option<f64>, s| Some(least.map_or(s, |l| l.min(s))));
             let whole = delay(&noise, &follows, longest);
             let latest = peaks.iter().chain(&whole).copied().fold(f64::NEG_INFINITY, f64::max);
+            let tail = starts
+                .filter(|&s| s > 0.0)
+                .map(|s| {
+                    share_near(
+                        &noise,
+                        &follows,
+                        longest,
+                        s as usize,
+                        (COPY_MS / 1000.0 * rate) as usize,
+                    )
+                })
+                .filter(|&share| share < COPY_SHARE);
             let moves = peaks.iter().copied().fold(f64::NEG_INFINITY, f64::max)
                 - peaks.iter().copied().fold(f64::INFINITY, f64::min);
             runs.push(Run {
@@ -446,6 +489,7 @@ fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Err
                 measured: (!peaks.is_empty()).then(|| peaks.iter().sum::<f64>() / peaks.len() as f64),
                 span: starts.map(|s| (s.min(latest), s.max(latest))),
                 moves: if moves.is_finite() { moves } else { 0.0 },
+                tail,
                 reported: plugin.latency(),
                 output,
                 repeat_dbfs,
