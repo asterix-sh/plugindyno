@@ -101,9 +101,12 @@ pub fn analyse_step(
         "where the gain came back to, against where it started",
     ));
 
+    // The release is judged against where the gain started, not where the recording left it: the level falls back
+    // to the same low level, so that is where it should come back to, and a slow release still climbing when the
+    // recording ends must not count as settled.
     for (name, range, from, to, change) in [
         ("attack", attack, before_db, hold_db, change_attack),
-        ("release", release, hold_db, after_db, change_release),
+        ("release", release, hold_db, before_db, before_db - hold_db),
     ] {
         if change.abs() < REACTED_DB {
             continue;
@@ -162,12 +165,17 @@ pub fn analyse_step(
 
         let last_unsettled = range.clone().rev().find(|&n| (gain[n] - to).abs() > SETTLED_DB);
         let settle = last_unsettled.map_or(0.0, |n| (n + 1 - range.start) as f64 / rate * 1000.0);
+        let never = last_unsettled.is_some_and(|n| n + 1 >= range.end);
         push(Metric::new(
             &format!("{name}.settle_ms"),
             &format!("{} settles in", title(name)),
             settle,
             "ms",
-            "time until it stays within 0.5 dB",
+            if never {
+                "not settled within 0.5 dB when the measurement ended: at least this long"
+            } else {
+                "time until it stays within 0.5 dB"
+            },
         ));
 
         push(Metric::new(
@@ -311,6 +319,20 @@ mod tests {
             "{:#?}",
             a.metrics
         );
+    }
+
+    #[test]
+    fn a_release_still_climbing_when_it_ends_is_not_settled() {
+        // A release slower than the measurement (an opto's, a held phrase's): it must not count as settled where
+        // the recording happened to leave it.
+        let step = Step::default();
+        let (input, output, up, down) = through(&step, 12.0, 0.005, 3.0, 0.0);
+        let a = analyse_step(&input, &output, step.frequency, RATE, up, down, &Limits::new());
+
+        let settle = a.metrics.iter().find(|m| m.id == "release.settle_ms").unwrap();
+        assert!(settle.value > 0.9 * step.after * 1000.0, "{}", settle.value);
+        assert!(settle.about.starts_with("not settled"), "{}", settle.about);
+        assert!(metric(&a, "release.recovery_db") < -0.5, "{}", metric(&a, "release.recovery_db"));
     }
 
     #[test]

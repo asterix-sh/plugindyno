@@ -29,14 +29,24 @@ pub fn measure(
         .map(|i| a.envelope_start + i as f64 * a.envelope_step)
         .collect();
     let end = signal.samples.len() as f64 / rate;
-    let view = ((a.up - 0.1).max(0.0), (a.down + 0.45).min(end));
+    // Shown until the release has settled, with a little after: a slow release (an opto's, a held phrase's) runs
+    // well past the first half second.
+    let settled_after = a
+        .metrics
+        .iter()
+        .find(|m| m.id == "release.settle_ms")
+        .map(|m| m.value / 1000.0)
+        .unwrap_or(0.0);
+    let view = ((a.up - 0.1).max(0.0), (a.down + (settled_after * 1.15).max(0.45)).min(end));
+    // The scale holds the whole curve: a plugin with make-up gain sits above 0 dB before and after the step.
     let lowest = a.envelope.iter().copied().filter(|v| v.is_finite()).fold(0.0, f64::min);
+    let highest = a.envelope.iter().copied().filter(|v| v.is_finite()).fold(0.0, f64::max);
 
     let mut gain = Figure {
         id: "gain".into(),
         title: "Gain".into(),
         x: Axis::linear("Time", "s", 0.0, end).viewing(view.0, view.1),
-        y: Axis::linear("Gain", "dB", (lowest - 3.0).floor(), 3.0),
+        y: Axis::linear("Gain", "dB", (lowest - 3.0).floor(), (highest + 3.0).ceil()),
         traces: vec![Trace::new(name, Role::Plugin, times.clone(), a.envelope.clone())],
         limits: vec![],
         marks: vec![],
@@ -62,6 +72,14 @@ pub fn measure(
     if let Some(max) = limit_of("release.undershoot_db") {
         gain.limits.push(LimitLine {
             y: a.hold_db + sign * max,
+            from: a.down,
+            to: end,
+        });
+    }
+    // The release's overshoot is past where the gain comes back to, the other way.
+    if let Some(max) = limit_of("release.overshoot_db") {
+        gain.limits.push(LimitLine {
+            y: a.before_db - sign * max,
             from: a.down,
             to: end,
         });
