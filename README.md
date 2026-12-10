@@ -33,9 +33,33 @@ ninja -C build/host
 cargo test --workspace
 ```
 
+## What it measures
+
+| Kind | What it shows |
+| --- | --- |
+| `step` | A level step through a dynamics plugin: the gain envelope's attack and release, overshoot, the release's dip, settling |
+| `curve` | The static curve: output against input level, threshold, ratio, knee |
+| `timing` | Attack and release across step sizes: how program dependent a compressor is |
+| `response` | Magnitude, phase, group delay and impulse response, at one level or several |
+| `harmonics` | A tone's spectrum with each harmonic named, THD and THD+N, THD across frequency and level, the harmonics' own responses |
+| `aliasing` | Harmonics folded back past Nyquist, over level and frequency, and a sweep's spectrogram |
+| `scope` | Waves in and out, and the transfer curve |
+| `decay` | Energy decay overall and by octave band, decay times, a waterfall |
+| `latency` | The delay measured against the latency reported, across block sizes and rates |
+| `null` | What is left after taking away the dry signal, or a second run |
+| `speed` | Time per block against the block's length |
+
 `dyno measure step <plugin> --ref <plugin>` measures one thing and writes a report folder (`report.json`,
 `summary.md`, every figure as SVG and PNG); `dyno run <spec.toml>` runs everything a spec names, with its limits.
 Exit codes: 0 passed, 1 a limit failed, 2 could not be measured, 3 a usage error.
+
+`dyno mcp` serves the same over the Model Context Protocol on stdio: `list_plugins`, `describe_plugin`, `measure`,
+`run_spec` and `read_report`, each answering with a line naming what failed, the JSON, and the figures as pictures.
+For Claude Code:
+
+```bash
+claude mcp add plugin-dyno -- /path/to/plugindyno/target/release/dyno mcp
+```
 
 `cargo run -p dyno-app` opens the window, measuring the two test compressors to start with. `cargo run -p dyno-cli
 -- plugins` lists what is installed, `cargo run -p dyno-cli -- describe vst3:<name>`

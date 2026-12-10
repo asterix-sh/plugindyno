@@ -1,6 +1,7 @@
 //! `dyno`, Plugin Dyno's command line. With `--json`, every command prints one JSON document on stdout and
 //! nothing else there. Exit codes: 0 done, 1 a limit failed, 2 something could not be measured, 3 a usage error.
 
+mod mcp;
 mod measure;
 
 use std::collections::BTreeMap;
@@ -99,6 +100,9 @@ enum Command {
         realtime: bool,
     },
 
+    /// Serve Plugin Dyno's tools over the Model Context Protocol on stdio, for agents.
+    Mcp,
+
     /// Run everything a spec names, with its settings and limits. Writes a report folder.
     Run {
         spec: PathBuf,
@@ -127,6 +131,16 @@ fn main() -> ExitCode {
             Err(Problem::usage("dyno-host is not built and DYNO_HOST is not set")),
         );
     };
+
+    if let Command::Mcp = cli.command {
+        return match mcp::serve(helper) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("dyno: {}", problem.message);
+                ExitCode::from(problem.code)
+            }
+        };
+    }
 
     let result = match &cli.command {
         Command::Plugins { format } => plugins(&helper, format.as_deref()),
@@ -161,6 +175,7 @@ fn main() -> ExitCode {
             *realtime,
         ),
         Command::Run { spec, only, out } => measure::run(&helper, spec, only, out.clone()),
+        Command::Mcp => unreachable!("served above"),
     };
 
     report(&cli, result)
