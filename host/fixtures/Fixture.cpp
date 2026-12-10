@@ -5,12 +5,81 @@
 //   2 liar   delays by 64 samples and reports none
 //   3 crash  crashes on its first block
 //   4 hang   never returns from its first block
+//   5 comp   a plain compressor: peak detector, threshold -24 dB, ratio 4:1, attack 1 ms, release 80 ms
+//   6 faulty the same with the two faults a level step shows and a faceplate hides: its gain reduction rings
+//            (overshooting the attack), and its release first digs deeper before letting go
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace
 {
 constexpr int delaySamples = 64;
+constexpr bool isCompressor = DYNO_FIXTURE_KIND == 5 || DYNO_FIXTURE_KIND == 6;
+
+// The gain reduction, in dB above zero, of the two compressors.
+class Compressor
+{
+public:
+    void prepare (double rate)
+    {
+        dt = 1.0 / rate;
+        peakFall = std::exp (-1.0 / (0.010 * rate));
+        attackCoef = 1.0 - std::exp (-dt / 0.001);
+        releaseCoef = 1.0 - std::exp (-dt / 0.080);
+        reset();
+    }
+
+    void reset()
+    {
+        peak = reduction = ringing = ringingSpeed = held = sinceRelease = 0.0;
+        releasing = false;
+    }
+
+    double next (double level)
+    {
+        constexpr double threshold = -24.0, ratio = 4.0;
+
+        peak = level > peak ? level : peak * peakFall;
+        const auto over = juce::Decibels::gainToDecibels (peak, -200.0) - threshold;
+        const auto target = over > 0.0 ? over * (1.0 - 1.0 / ratio) : 0.0;
+        reduction += (target - reduction) * (target > reduction ? attackCoef : releaseCoef);
+
+        if constexpr (DYNO_FIXTURE_KIND == 5)
+            return reduction;
+
+        // Fault one: the reduction goes through a lightly damped filter, so it swings past where it settles.
+        constexpr double w = juce::MathConstants<double>::twoPi * 60.0, damping = 0.3;
+        ringingSpeed += (w * w * (reduction - ringing) - 2.0 * damping * w * ringingSpeed) * dt;
+        ringing += ringingSpeed * dt;
+
+        // Fault two: as the level falls away, the release first pushes the reduction further down.
+        if (! releasing && reduction - target > 3.0)
+        {
+            releasing = true;
+            held = reduction;
+            sinceRelease = 0.0;
+        }
+        else if (releasing && reduction < 0.5)
+        {
+            releasing = false;
+        }
+
+        double dip = 0.0;
+        if (releasing)
+        {
+            constexpr double tau = 0.015, depth = 0.5;
+            sinceRelease += dt;
+            dip = depth * held * (sinceRelease / tau) * std::exp (1.0 - sinceRelease / tau);
+        }
+
+        return ringing + dip;
+    }
+
+private:
+    double dt = 1.0 / 48000.0, peakFall = 0.0, attackCoef = 0.0, releaseCoef = 0.0;
+    double peak = 0.0, reduction = 0.0, ringing = 0.0, ringingSpeed = 0.0, held = 0.0, sinceRelease = 0.0;
+    bool releasing = false;
+};
 
 class Fixture final : public juce::AudioProcessor
 {
@@ -44,8 +113,9 @@ public:
             && layouts.getMainInputChannelSet() == out;
     }
 
-    void prepareToPlay (double, int) override
+    void prepareToPlay (double rate, int) override
     {
+        compressor.prepare (rate);
         line.setSize (getTotalNumOutputChannels(), delaySamples);
         line.clear();
         writeIndex = 0;
@@ -56,6 +126,7 @@ public:
 
     void reset() override
     {
+        compressor.reset();
         line.clear();
         writeIndex = 0;
     }
@@ -92,6 +163,20 @@ public:
             }
         }
 
+        if constexpr (isCompressor)
+        {
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+            {
+                float level = 0.0f;
+                for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                    level = std::max (level, std::abs (buffer.getSample (ch, i)));
+
+                const auto reduction = (float) compressor.next (level);
+                for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                    buffer.setSample (ch, i, buffer.getSample (ch, i) * juce::Decibels::decibelsToGain (-reduction));
+            }
+        }
+
         if (g != 1.0f)
             buffer.applyGain (g);
     }
@@ -110,6 +195,7 @@ public:
 private:
     juce::AudioParameterFloat* gain = nullptr;
     juce::AudioBuffer<float> line;
+    Compressor compressor;
     int writeIndex = 0;
 };
 } // namespace
