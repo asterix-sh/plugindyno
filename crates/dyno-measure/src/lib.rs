@@ -21,7 +21,7 @@ pub use decay::Decay;
 pub use findings::{Finding, findings};
 pub use harmonics::Harmonics;
 pub use latency::Latency;
-pub use null::{Against, Noise, Null, null_pair};
+pub use null::{Against, Noise, Null, changes_nothing, null_pair};
 pub use response::Response;
 pub use scope::{Feed, Scope, Signal, View};
 pub use speed::Speed;

@@ -3,7 +3,7 @@ use dyno_analysis::{Limit, Limits, Metric, Residue, SILENT_DB, Verdict, level_db
 use crate::Finding;
 use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
-use dyno_signal::{pink_noise, white_noise};
+use dyno_signal::{pink_noise, sine, white_noise};
 use serde::{Deserialize, Serialize};
 
 use crate::{Measured, Request, render_aligned};
@@ -99,16 +99,7 @@ pub fn measure(
     if null.against == Against::Dry && r.rms_db <= SILENT_DB {
         measured.findings.insert(
             0,
-            Finding {
-                verdict: Verdict::Info,
-                text: "Its output is its input, bit for bit: at these settings it changes nothing. A licensed plugin \
-                       that is not signed in, a bypass, or a control at zero does this, and any other measurement at \
-                       these settings measures nothing."
-                    .into(),
-                metric: Some("null.rms_dbfs".into()),
-                figure: None,
-                at: None,
-            },
+            unchanged(),
         );
     }
     Ok(measured)
@@ -231,3 +222,31 @@ fn worked_out(
 
     (metrics, vec![spectrum, level])
 }
+
+fn unchanged() -> Finding {
+    Finding {
+        verdict: Verdict::Info,
+        text: "Its output is its input, bit for bit: at these settings it changes nothing. A licensed plugin that is \
+               not signed in, a bypass, or a control at zero does this, and any other measurement at these settings \
+               measures nothing."
+            .into(),
+        metric: Some("null.rms_dbfs".into()),
+        figure: None,
+        at: None,
+    }
+}
+
+/// Whether the plugin, as loaded, leaves both pink noise and a 1 kHz tone bit for bit: said first by any other
+/// measurement, whose numbers would then describe nothing. Both, because some plugins rightly pass one untouched: a
+/// pitch corrector has no pitch to correct in noise, and a gate may open fully to it.
+pub fn changes_nothing(plugin: &mut dyn Processor, rate: f64) -> Result<Option<Finding>, Error> {
+    let frames = (2.0 * rate) as usize;
+    for input in [pink_noise(-18.0, frames, 1), sine(1000.0, -18.0, frames, rate)] {
+        let output = render_aligned(plugin, &input)?;
+        if residue(&output, &input, rate).rms_db > SILENT_DB {
+            return Ok(None);
+        }
+    }
+    Ok(Some(unchanged()))
+}
+
