@@ -272,7 +272,10 @@ impl Plugin {
             thread::sleep(Duration::from_millis(25));
         };
 
-        self.reset()?;
+        // Prepared again, not only reset: a reset is the plugin's to honour, and an Audio Unit's delay line (Apple's
+        // AUSampleDelay) kept the warm-up tone through one, so the first samples of a measurement differed by block size.
+        let (rate, block, channels, realtime) = (self.rate, self.block, self.channels, self.realtime);
+        self.prepare(rate, block, channels, realtime)?;
         Ok(result)
     }
 }
