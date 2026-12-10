@@ -20,7 +20,7 @@ Made by [Asterix Audio](https://asterix.sh). Early work: macOS first, Windows la
   audio through it. The Rust side runs one of these per plugin and talks to it over a pipe, so a plugin that
   crashes or hangs takes nothing else with it.
 - `host/fixtures/`: tiny test plugins whose answers are known (a gain, a delay, a delay that does not report its
-  latency, one that crashes, one that hangs), used to test the host and the measurements.
+  latency, a delay that swings, one that crashes, one that hangs), used to test the host and the measurements.
 
 ## Building
 
@@ -45,7 +45,7 @@ cargo test --workspace
 | `aliasing` | Harmonics folded back past Nyquist, over level and frequency, and a sweep's spectrogram |
 | `scope` | Waves in and out, and the transfer curve |
 | `decay` | Energy decay overall and by octave band, decay times, a waterfall |
-| `latency` | The delay measured against the latency reported, across block sizes and rates |
+| `latency` | The delay measured against the latency reported, across block sizes and rates, and how far it moves (a wander's swing) |
 | `null` | What is left after taking away the dry signal, or a second run |
 | `speed` | Time per block against the block's length |
 

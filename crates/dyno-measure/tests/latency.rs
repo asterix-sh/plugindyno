@@ -50,3 +50,23 @@ fn a_gain_gives_the_same_output_in_any_blocks() {
     // Two block sizes against the smallest, at three rates.
     assert_eq!(a.figures[1].traces.len(), 6);
 }
+
+#[test]
+fn a_delay_that_moves_is_judged_against_its_whole_swing_and_says_so() {
+    // DynoWander: 64 samples at 48 kHz, 8 either way at 0.7 Hz, reporting its centre. Measured where the swing is
+    // largest in samples, at 96 kHz: 128, 16 either way.
+    let a = latency("DynoWander");
+    assert_eq!(
+        verdict(&a, "latency.difference_samples").1,
+        Verdict::Pass,
+        "{:#?}",
+        a.metrics
+    );
+    let (moves, _) = verdict(&a, "latency.moves_samples");
+    assert!((26.0..=33.0).contains(&moves), "{moves}");
+    assert!(a.findings[0].text.starts_with("The delay moves"), "{:?}", a.findings);
+
+    let still = latency("DynoDelay");
+    assert!(verdict(&still, "latency.moves_samples").0 < 0.05);
+    assert!(still.findings.iter().all(|f| !f.text.starts_with("The delay moves")));
+}
