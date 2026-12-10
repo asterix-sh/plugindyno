@@ -423,6 +423,7 @@ fn measure_command(
         &request,
         &Default::default(),
         &setup,
+        &|_| {},
     )?;
     measure::finish(
         dyno_report::Report::new(plugin, reference, vec![(request.title().to_owned(), measured)]),

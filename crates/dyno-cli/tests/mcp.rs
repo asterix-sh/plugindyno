@@ -29,12 +29,20 @@ fn an_agent_measures_a_plugin_and_sees_its_faults() {
         .expect("dyno mcp starts");
     let mut input = server.stdin.take().unwrap();
     let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut notes: Vec<Value> = Vec::new();
     let mut ask = |message: Value| -> Option<Value> {
         writeln!(input, "{message}").unwrap();
-        message.get("id")?;
-        let mut line = String::new();
-        output.read_line(&mut line).unwrap();
-        Some(serde_json::from_str(&line).unwrap())
+        let id = message.get("id")?.clone();
+        // Notifications may come first; the answer is the line with the request's id.
+        loop {
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            let read: Value = serde_json::from_str(&line).unwrap();
+            if read["id"] == id {
+                return Some(read);
+            }
+            notes.push(read);
+        }
     };
 
     let init = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -55,7 +63,8 @@ fn an_agent_measures_a_plugin_and_sees_its_faults() {
     }
 
     let measured = ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-        "name": "measure", "arguments": {"kind": "step", "plugin": fixture("DynoCompFaulty")}}}))
+        "name": "measure", "arguments": {"kind": "step", "plugin": fixture("DynoCompFaulty")},
+        "_meta": {"progressToken": "step"}}}))
     .unwrap();
     let content = measured["result"]["content"].as_array().unwrap();
     let first = content[0]["text"].as_str().unwrap();
@@ -69,6 +78,17 @@ fn an_agent_measures_a_plugin_and_sees_its_faults() {
         "name": "measure", "arguments": {"kind": "step", "plugin": fixture("DynoCrash")}}}))
     .unwrap();
     assert_eq!(refused["result"]["isError"], true, "a crash is an error, never a pass");
+
+    drop(ask);
+    let progress: Vec<&str> = notes
+        .iter()
+        .filter(|n| n["method"] == "notifications/progress" && n["params"]["progressToken"] == "step")
+        .filter_map(|n| n["params"]["message"].as_str())
+        .collect();
+    assert!(
+        progress.iter().any(|m| m.starts_with("measuring")),
+        "progress came first: {progress:?}"
+    );
 
     drop(input);
     server.wait().unwrap();

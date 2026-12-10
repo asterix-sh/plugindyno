@@ -73,7 +73,7 @@ pub fn request(kind: &str, settings: Value) -> Result<Request, Problem> {
     serde_json::from_value(Value::Object(object)).map_err(|e| Problem::usage(format!("{kind}: {e}")))
 }
 
-/// Measures one plugin, and the reference beside it when there is one.
+/// Measures one plugin, and the reference beside it when there is one, saying each stage to `stage` as it starts.
 pub fn one(
     helper: &Path,
     plugin: &str,
@@ -82,13 +82,17 @@ pub fn one(
     request: &Request,
     limits: &Limits,
     setup: &Setup,
+    stage: &dyn Fn(&str),
 ) -> Result<Measured, Problem> {
+    stage(&format!("loading {}", chain_name(plugin)));
     let mut loaded = open(helper, plugin, sets, setup)?;
     if let Request::Null(null) = request
         && null.against == Against::Reference
     {
         let reference = reference.ok_or_else(|| Problem::usage("a null against the reference needs --ref"))?;
+        stage(&format!("loading {}", chain_name(reference)));
         let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
+        stage("taking one from the other");
         return Ok(null_pair(
             &mut loaded,
             &chain_name(plugin),
@@ -99,9 +103,11 @@ pub fn one(
             limits,
         )?);
     }
+    stage(&format!("measuring {}", chain_name(plugin)));
     let measured = measure(&mut loaded, &chain_name(plugin), request, setup.rate, limits)?;
     Ok(match reference {
         Some(reference) => {
+            stage(&format!("loading and measuring {}", chain_name(reference)));
             let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
             compare(
                 measured,
@@ -221,6 +227,7 @@ pub fn run(helper: &Path, spec_path: &Path, only: &[String], out: Option<PathBuf
             &request,
             &m.limits,
             &setup,
+            &|_| {},
         )?;
         results.push((m.name.clone(), measured));
     }

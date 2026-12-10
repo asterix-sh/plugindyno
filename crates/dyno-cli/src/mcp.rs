@@ -9,8 +9,11 @@ use base64::Engine as _;
 use dyno_analysis::Limits;
 use dyno_measure::Measured;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{ErrorData, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CallToolResult, ContentBlock, Implementation, ProgressNotificationParam, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -165,9 +168,30 @@ impl Dyno {
     #[tool(
         description = "Measure what a plugin does to sound. Kinds: step (a level step's attack, release, overshoot and dip), curve (static curve: threshold, ratio, knee), timing (attack and release across step sizes), response (magnitude, phase, group delay), harmonics (THD, each harmonic), aliasing, scope (waves and transfer curve), decay (reverb tails), latency (measured against reported), null (residue against dry or itself) and speed (time per block). Every number comes with its verdict against its limit (fail, near, pass, or info with no limit). Returns a line naming what failed, the whole measurement as JSON, and its figures as pictures."
     )]
-    async fn measure(&self, Parameters(p): Parameters<MeasureParams>) -> Result<CallToolResult, ErrorData> {
+    async fn measure(
+        &self,
+        Parameters(p): Parameters<MeasureParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         let helper = self.helper.clone();
+        // Each stage the measurement starts goes to the client as progress, when it asked for progress.
+        let (sender, mut stages) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (token, peer) = (context.meta.get_progress_token(), context.peer.clone());
+        let forward = tokio::spawn(async move {
+            let mut done = 0.0;
+            while let Some(message) = stages.recv().await {
+                done += 1.0;
+                if let Some(token) = &token {
+                    let _ = peer
+                        .notify_progress(ProgressNotificationParam::new(token.clone(), done).with_message(message))
+                        .await;
+                }
+            }
+        });
         let result = blocking(move || -> Result<Measured, Problem> {
+            let stage = move |s: &str| {
+                let _ = sender.send(s.to_owned());
+            };
             let request = measure::request(&p.kind, p.settings.unwrap_or(Value::Null))?;
             let limits: Limits = match p.limits {
                 Some(v) => serde_json::from_value(v).map_err(|e| Problem::usage(format!("limits: {e}")))?,
@@ -186,10 +210,12 @@ impl Dyno {
                 &request,
                 &limits,
                 &setup,
+                &stage,
             )?;
             Ok(measured)
         })
         .await?;
+        let _ = forward.await;
         Ok(match result {
             Ok(measured) => answer(&measured, p.pictures),
             Err(problem) => failed(format!("{}: {}", problem.kind, problem.message)),
