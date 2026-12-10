@@ -22,6 +22,7 @@ pub fn sine(frequency: f64, db: f64, frames: usize, rate: f64) -> Vec<f32> {
 /// A level step: a sine at a low level, a high one, then the low one again. The level jumps rather than ramps, at
 /// rising zero crossings, so the step is all a plugin hears and no click comes with it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Step {
     pub frequency: f64,
     pub low_db: f64,
@@ -80,6 +81,7 @@ impl Step {
 /// [`Sweep::inverse`] it gives back an impulse; put through a plugin first, it gives the plugin's impulse response,
 /// with each harmonic's response arriving earlier, apart from it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Sweep {
     pub from: f64,
     pub to: f64,

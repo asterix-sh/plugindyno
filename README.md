@@ -33,6 +33,10 @@ ninja -C build/host
 cargo test --workspace
 ```
 
+`dyno measure step <plugin> --ref <plugin>` measures one thing and writes a report folder (`report.json`,
+`summary.md`, every figure as SVG and PNG); `dyno run <spec.toml>` runs everything a spec names, with its limits.
+Exit codes: 0 passed, 1 a limit failed, 2 could not be measured, 3 a usage error.
+
 `cargo run -p dyno-app` opens the window, measuring the two test compressors to start with. `cargo run -p dyno-cli
 -- plugins` lists what is installed, `cargo run -p dyno-cli -- describe vst3:<name>`
 describes one, and `cargo run -p dyno-cli -- probe au:<name>` puts a tone through it. Add `--json` for output a

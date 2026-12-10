@@ -1,0 +1,76 @@
+//! `dyno` itself, run on the test plugins in `host/fixtures` (build them first: `ninja -C build/host`).
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn fixture(name: &str) -> String {
+    let artefacts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../build/host/fixtures/{name}_artefacts"));
+    ["Release", "RelWithDebInfo", "Debug"]
+        .iter()
+        .map(|config| artefacts.join(config).join("VST3").join(format!("{name}.vst3")))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| panic!("{name}.vst3 is not built: run `ninja -C build/host`"))
+        .display()
+        .to_string()
+}
+
+fn dyno(args: &[&str]) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_dyno")).args(args).output().expect("dyno runs");
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dyno-cli-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn a_fault_exits_one_and_writes_its_report() {
+    let out = scratch("fault");
+    let (code, json) = dyno(&["--json", "measure", "step", &fixture("DynoCompFaulty"), "--out", out.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["schema"], "dyno.report/1");
+    assert_eq!(report["verdict"], "fail");
+    for file in ["report.json", "summary.md", "level-step.gain.svg", "level-step.gain.png"] {
+        assert!(out.join(file).exists(), "{file}");
+    }
+}
+
+#[test]
+fn a_clean_plugin_exits_zero() {
+    let out = scratch("clean");
+    let (code, _) = dyno(&["measure", "step", &fixture("DynoComp"), "--out", out.to_str().unwrap()]);
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_spec_runs_with_its_own_limits() {
+    let out = scratch("spec");
+    std::fs::create_dir_all(&out).unwrap();
+    let spec = out.join("spec.toml");
+    std::fs::write(
+        &spec,
+        format!(
+            "plugin = '{}'\n[[measure]]\nname = 'tight'\nkind = 'step'\nlimits.\"release.time_ms\" = {{ max = 60.0 }}\n",
+            fixture("DynoComp")
+        ),
+    )
+    .unwrap();
+    let (code, json) = dyno(&["--json", "run", spec.to_str().unwrap(), "--out", out.join("report").to_str().unwrap()]);
+    assert_eq!(code, 1, "the compressor releases in about 90 ms");
+    assert!(json.contains("release.time_ms"));
+}
+
+#[test]
+fn an_unknown_kind_is_a_usage_error() {
+    let (code, _) = dyno(&["measure", "nonsense", &fixture("DynoGain")]);
+    assert_eq!(code, 3);
+}
+
+#[test]
+fn a_crash_is_unmeasured() {
+    let (code, _) = dyno(&["measure", "step", &fixture("DynoCrash"), "--out", scratch("crash").to_str().unwrap()]);
+    assert_eq!(code, 2);
+}

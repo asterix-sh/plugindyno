@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     /// A level step through a dynamics plugin: the gain envelope's attack and release.
-    Step(#[serde(default)] dyno_signal::Step),
+    Step(dyno_signal::Step),
 }
 
 impl Request {
@@ -86,6 +86,19 @@ fn worst(metrics: &[Metric]) -> Verdict {
     }
 }
 
+/// What to call a plugin in figures and summaries: `vst3:/a/b/Cryo.vst3` and `vst3:Cryo` are both Cryo.
+pub fn short_name(plugin: &str) -> String {
+    let rest = plugin
+        .split_once(':')
+        .filter(|(kind, _)| !kind.contains('/'))
+        .map_or(plugin, |(_, rest)| rest);
+    let file = rest.rsplit('/').next().unwrap_or(rest);
+    file.strip_suffix(".vst3")
+        .or_else(|| file.strip_suffix(".component"))
+        .unwrap_or(file)
+        .to_owned()
+}
+
 /// Measures `plugin`, which must already be prepared at `rate`, and warmed up if it needs it.
 pub fn measure(
     plugin: &mut Plugin,
@@ -128,4 +141,20 @@ pub fn render_aligned(plugin: &mut Plugin, signal: &[f32]) -> Result<Vec<f32>, E
     let channels = plugin.info().inputs.first().map_or(2, |b| b.channels.max(1));
     let output = plugin.render(&Audio::repeated(&padded, channels), None)?;
     Ok(output.channel(0)[latency..latency + signal.len()].to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_name;
+
+    #[test]
+    fn plugins_are_called_by_their_names() {
+        assert_eq!(short_name("vst3:/a/b/Cryo.vst3"), "Cryo");
+        assert_eq!(short_name("/a/b/Cryo.vst3"), "Cryo");
+        assert_eq!(
+            short_name("au:UADx LA-2A Tube Compressor"),
+            "UADx LA-2A Tube Compressor"
+        );
+        assert_eq!(short_name("vst3:Cryo"), "Cryo");
+    }
 }

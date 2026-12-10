@@ -23,7 +23,13 @@ show the fixtures, not real products.
   `Error::Crashed` or `Error::TimedOut`. `Plugin::warm_up` waits out plugins that are silent after preparing.
 - `crates/dyno-cli`: `dyno`. With `--json`, one JSON document on stdout. Exit codes: 0 done, 1 a limit failed, 2
   something could not be measured, 3 a usage error.
-- `crates/dyno-plot`: scales, ticks and thinning, with no GPUI in it, so files and the window draw the same model.
+- `crates/dyno-plot`: the `Figure` model, scales, ticks, thinning and the SVG drawing, with no GPUI in it, so files
+  and the window draw the same thing.
+- `crates/dyno-report`: a run's folder: `report.json` (schema `dyno.report/1`), `summary.md`, figures as SVG and PNG.
+- Every measurement is a `dyno_measure::Request` (JSON, `kind` plus settings, all with defaults) giving a
+  `Measured` (named, judged numbers and figures). The window, `dyno measure`, `dyno run` and MCP all go through it:
+  a new kind needs its module in dyno-measure, its analysis in dyno-analysis, a fixture whose answer is known, and a
+  tab in the window.
 - `crates/dyno-signal`, `crates/dyno-analysis`, `crates/dyno-measure`: test signals; what came back worked out
   into numbers with limits and verdicts (no plugins or hosts in it, so it is tested on exact signals); and the two
   joined on a loaded plugin.
