@@ -64,9 +64,107 @@ fn a_delay_that_moves_is_judged_against_its_whole_swing_and_says_so() {
     );
     let (moves, _) = verdict(&a, "latency.moves_samples");
     assert!((26.0..=33.0).contains(&moves), "{moves}");
-    assert!(a.findings[0].text.starts_with("The delay moves"), "{:?}", a.findings);
+    assert!(
+        a.findings[0].text.starts_with("Where the output peaks moves"),
+        "{:?}",
+        a.findings
+    );
 
     let still = latency("DynoDelay");
     assert!(verdict(&still, "latency.moves_samples").0 < 0.05);
-    assert!(still.findings.iter().all(|f| !f.text.starts_with("The delay moves")));
+    assert!(
+        still
+            .findings
+            .iter()
+            .all(|f| !f.text.starts_with("Where the output peaks moves"))
+    );
+}
+
+/// A voice in a wood: the direct sound through a steep band-pass at -15 dB (its first sample about 1 % of its peak),
+/// then louder echoes from 14 ms, reporting no latency, as Understory at full distance does.
+struct Room {
+    rate: f64,
+}
+
+impl dyno_host::Processor for Room {
+    fn name(&self) -> String {
+        "Room".into()
+    }
+    fn latency(&self) -> i64 {
+        0
+    }
+    fn input_channels(&self) -> usize {
+        2
+    }
+    fn rate(&self) -> f64 {
+        self.rate
+    }
+    fn block(&self) -> usize {
+        512
+    }
+    fn channels(&self) -> usize {
+        2
+    }
+    fn realtime(&self) -> bool {
+        false
+    }
+    fn prepare(&mut self, rate: f64, _: usize, _: usize, _: bool) -> dyno_host::Result<()> {
+        self.rate = rate;
+        Ok(())
+    }
+    fn render(&mut self, input: &dyno_host::Audio, _: Option<usize>) -> dyno_host::Result<dyno_host::Audio> {
+        let rate = self.rate;
+        let stages = [
+            dyno_analysis::Biquad::high_pass(300.0, 0.5412, rate),
+            dyno_analysis::Biquad::high_pass(300.0, 1.3066, rate),
+            dyno_analysis::Biquad::low_pass(3000.0, 0.5412, rate),
+            dyno_analysis::Biquad::low_pass(3000.0, 1.3066, rate),
+        ];
+        let echoes = [(0.014, 1.0), (0.023, 0.8), (0.037, 0.9), (0.052, 0.6), (0.071, 0.7)];
+        let channels: Vec<Vec<f32>> = (0..input.channels)
+            .map(|c| {
+                let mut voice: Vec<f64> = input.channel(c).iter().map(|&v| v as f64).collect();
+                for stage in &stages {
+                    voice = stage.process(&voice);
+                }
+                let mut out: Vec<f64> = voice.iter().map(|v| v * 10f64.powf(-15.0 / 20.0)).collect();
+                for (seconds, gain) in echoes {
+                    let lag = (seconds * rate) as usize;
+                    for t in lag..out.len() {
+                        out[t] += gain * voice[t - lag];
+                    }
+                }
+                out.iter().map(|&v| v as f32).collect()
+            })
+            .collect();
+        Ok(dyno_host::Audio::from_channels(&channels))
+    }
+    fn render_timed(
+        &mut self,
+        input: &dyno_host::Audio,
+        block: Option<usize>,
+    ) -> dyno_host::Result<(dyno_host::Audio, Vec<f64>)> {
+        Ok((self.render(input, block)?, vec![]))
+    }
+    fn reset(&mut self) -> dyno_host::Result<()> {
+        Ok(())
+    }
+    fn warm_up(&mut self) -> dyno_host::Result<Option<std::time::Duration>> {
+        Ok(Some(std::time::Duration::ZERO))
+    }
+}
+
+#[test]
+fn a_quiet_direct_sound_under_louder_echoes_starts_on_time() {
+    let mut room = Room { rate: RATE };
+    let a = measure(
+        &mut room,
+        "Room",
+        &Request::Latency(Latency::default()),
+        RATE,
+        &Limits::new(),
+    )
+    .unwrap();
+    assert_eq!(verdict(&a, "latency.starts_samples").0, 0.0, "{:#?}", a.metrics);
+    assert_eq!(verdict(&a, "latency.difference_samples").1, Verdict::Pass);
 }

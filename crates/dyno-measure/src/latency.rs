@@ -95,8 +95,8 @@ struct Run {
     block: usize,
     /// Where the output peaks against the input, on average over the windows.
     measured: Option<f64>,
-    /// The span the delay keeps to over every window: the earliest the output starts to follow the input, and the
-    /// latest it peaks. A still delay's span is from where it starts to where it peaks.
+    /// The span the delay keeps to: the earliest the output starts to follow the input and the latest it peaks,
+    /// whole or in any window. A still delay's span is from where it starts to where it peaks.
     span: Option<(f64, f64)>,
     /// How far the peak moves from window to window.
     moves: f64,
@@ -131,7 +131,10 @@ pub fn measure(
         });
     let Some((at, difference)) = worst else {
         return Err(Error::Refused(
-            "nothing in the output follows the input, so there is no delay to find: is the plugin silent?".into(),
+            "nothing in the output stands clear of what does not follow the input, so there is no delay to find: \
+             the plugin is silent, or what it adds of its own changes too much over time (dropouts, a moving tail) \
+             to measure"
+                .into(),
         ));
     };
     let setting = format!("at {} Hz in blocks of {}", at.rate, at.block);
@@ -288,9 +291,9 @@ pub fn measure(
             Finding {
                 verdict: Verdict::Info,
                 text: format!(
-                    "The delay moves: where the output peaks swings by {moves:.1} samples over {} s of noise at {} \
-                     kHz, between {:.0} and {:.0}, so the latency reported is judged against all of that span; a \
-                     host can only line up one point in it.",
+                    "Where the output peaks moves by {moves:.1} samples over {} s of noise at {} kHz (a delay that \
+                     wanders, or echoes that change), so the latency reported is judged against all of {:.0} to \
+                     {:.0}; a host can only line up one point in it.",
                     latency.seconds,
                     moving.rate / 1000.0,
                     span.0,
@@ -329,34 +332,55 @@ fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Err
         let noise = white_noise(latency.level_db, (latency.seconds * rate).round() as usize, 1);
         let mut padded = noise.clone();
         padded.resize(noise.len() + longest, 0.0);
-
+        let negative: Vec<f32> = padded.iter().map(|v| -v).collect();
         let part = noise.len() / latency.windows.max(1);
 
         for &block in &blocks {
             prepare_as(plugin, rate, block, realtime)?;
-            let output = plugin.render(&Audio::repeated(&padded, channels), None)?;
-            let output = output.channel(0).to_vec();
-            // Each part of the noise against the output from where it starts, a second longer to hold its delay.
-            // What the parts on either side put into that stretch does not follow this part, so it reads as noise.
-            let (mut starts, mut peaks) = (Vec::new(), Vec::new());
-            for from in (0..latency.windows.max(1)).map(|w| w * part) {
-                let heard = &noise[from..from + part];
-                let back = &output[from..(from + part + longest).min(output.len())];
-                starts.extend(onset(heard, back, longest));
-                peaks.extend(delay(heard, back, longest));
-            }
-            let all = || starts.iter().chain(&peaks).copied();
-            let (earliest, latest) = (
-                all().fold(f64::INFINITY, f64::min),
-                all().fold(f64::NEG_INFINITY, f64::max),
-            );
+            let output = plugin
+                .render(&Audio::repeated(&padded, channels), None)?
+                .channel(0)
+                .to_vec();
+            // The same noise turned over, from the same start: what the plugin adds of its own (seeded hiss,
+            // crackle, a wood's air) and its even-order distortion come out the same both times and cancel in half
+            // the difference, which keeps only what follows the input.
+            prepare_as(plugin, rate, block, realtime)?;
+            let turned = plugin.render(&Audio::repeated(&negative, channels), None)?;
+            let follows: Vec<f32> = output
+                .iter()
+                .zip(turned.channel(0))
+                .map(|(a, b)| (a - b) / 2.0)
+                .collect();
+            // Where it starts and peaks, in each part against what follows from where that part starts, a second
+            // longer to hold its delay, so a peak that moves is seen moving; and on the whole noise. Each can only
+            // find the start late: in a part, what the parts before it still put out (a filter's or a room's tail)
+            // reads as noise and buries a quiet first sample; on the whole, a delay that changes over time smears
+            // it. So the earliest of them all.
+            let parts: Vec<(Option<f64>, Option<f64>)> = (0..latency.windows.max(1))
+                .map(|w| w * part)
+                .map(|from| {
+                    let (heard, back) = (
+                        &noise[from..from + part],
+                        &follows[from..(from + part + longest).min(follows.len())],
+                    );
+                    (onset(heard, back, longest), delay(heard, back, longest))
+                })
+                .collect();
+            let peaks: Vec<f64> = parts.iter().filter_map(|p| p.1).collect();
+            let starts = parts
+                .iter()
+                .filter_map(|p| p.0)
+                .chain(onset(&noise, &follows, longest))
+                .fold(None, |least: Option<f64>, s| Some(least.map_or(s, |l| l.min(s))));
+            let whole = delay(&noise, &follows, longest);
+            let latest = peaks.iter().chain(&whole).copied().fold(f64::NEG_INFINITY, f64::max);
             let moves = peaks.iter().copied().fold(f64::NEG_INFINITY, f64::max)
                 - peaks.iter().copied().fold(f64::INFINITY, f64::min);
             runs.push(Run {
                 rate,
                 block,
                 measured: (!peaks.is_empty()).then(|| peaks.iter().sum::<f64>() / peaks.len() as f64),
-                span: earliest.is_finite().then_some((earliest, latest)),
+                span: starts.map(|s| (s.min(latest), s.max(latest))),
                 moves: if moves.is_finite() { moves } else { 0.0 },
                 reported: plugin.latency(),
                 output,
