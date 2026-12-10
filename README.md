@@ -53,12 +53,20 @@ Each measurement also says what it found in plain sentences, worst first: what i
 much, what is close to one, and where the plugin differs most from its reference.
 
 `dyno measure step <plugin> --ref <plugin>` measures one thing and writes a report folder (`report.json`,
-`summary.md`, every figure as SVG and PNG); `dyno run <spec.toml>` runs everything a spec names, with its limits.
-Exit codes: 0 passed, 1 a limit failed, 2 could not be measured, 3 a usage error.
+`compact.json`, `summary.md`, every figure as SVG and PNG); `dyno run <spec.toml>` runs everything a spec names, with
+its limits. Exit codes: 0 passed, 1 a limit failed, 2 could not be measured, 3 a usage error.
+
+**For agents, start from the compact form.** A full `report.json` holds every point of every curve (hundreds of KB
+for a response); `compact.json`, and `--json --compact` on `dyno measure` and `dyno run`, hold the findings, every
+number with its limit and verdict, and each curve cut to the points that matter (third octaves on a frequency axis,
+even steps and marked places on others, with its peak and dip): a few KB per measurement. To look closer,
+`dyno curve <report> <measurement> <figure> <trace> --from 0.4 --to 0.7 --points 50` gives the measured points of
+one curve over a range.
 
 `dyno mcp` serves the same over the Model Context Protocol on stdio: `list_plugins`, `describe_plugin`, `measure`,
-`run_spec` and `read_report`, each answering with what it found in sentences (worst first, each naming its
-metric), the JSON, and the figures as pictures.
+`run_spec`, `read_report` and `curve`. Each measurement answers with what it found in sentences (worst first, each
+naming its metric), the compact JSON (`detail: "full"` for every point), the report folder it wrote, and the
+figures as pictures.
 For Claude Code:
 
 ```bash

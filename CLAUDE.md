@@ -26,7 +26,10 @@ show the fixtures, not real products.
   stdout is the protocol's, so nothing else may print there.
 - `crates/dyno-plot`: the `Figure` model, scales, ticks, thinning and the SVG drawing, with no GPUI in it, so files
   and the window draw the same thing.
-- `crates/dyno-report`: a run's folder: `report.json` (schema `dyno.report/1`), `summary.md`, figures as SVG and PNG.
+- `crates/dyno-report`: a run's folder: `report.json` (schema `dyno.report/1`), `compact.json` (`dyno.compact/1`),
+  `summary.md`, figures as SVG and PNG. Agents read the compact form first (`dyno_measure::compact`: findings,
+  numbers, each curve cut to the points that matter, a few KB) and zoom with `curve`; MCP answers compact by default.
+  JSON has no NaN or infinity, so they are written as null and read back as NaN (a gain of -inf dB in silence).
 - Every measurement is a `dyno_measure::Request` (JSON, `kind` plus settings, all with defaults) giving a
   `Measured` (named, judged numbers and figures). The window, `dyno measure`, `dyno run` and MCP all go through it:
   a new kind needs its module in dyno-measure, its analysis in dyno-analysis, a fixture whose answer is known, and a
