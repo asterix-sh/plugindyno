@@ -6,10 +6,33 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use dyno_analysis::Verdict;
-use dyno_measure::{Measured, short_name};
+use dyno_measure::{Compact, Measured, compact, short_name};
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA: &str = "dyno.report/1";
+pub const COMPACT_SCHEMA: &str = "dyno.compact/1";
+
+/// A report small enough for an agent to read whole (`compact.json`): each measurement's findings, numbers and
+/// curves cut to the points that matter. Every point is in `report.json`; `dyno curve` reads any part of it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactReport {
+    pub schema: String,
+    pub plugin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    pub verdict: Verdict,
+    pub summary: String,
+    pub measurements: Vec<CompactEntry>,
+    /// Where the rest is.
+    pub more: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactEntry {
+    pub name: String,
+    #[serde(flatten)]
+    pub measured: Compact,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
@@ -97,6 +120,27 @@ impl Report {
         }
     }
 
+    pub fn compact(&self) -> CompactReport {
+        CompactReport {
+            schema: COMPACT_SCHEMA.into(),
+            plugin: self.plugin.clone(),
+            reference: self.reference.clone(),
+            verdict: self.verdict,
+            summary: self.summary.clone(),
+            measurements: self
+                .measurements
+                .iter()
+                .map(|e| CompactEntry {
+                    name: e.name.clone(),
+                    measured: compact(&e.measured),
+                })
+                .collect(),
+            more: "every point of every trace is in report.json beside this; `dyno curve <this folder> <measurement> \
+                   <figure> <trace>` (or MCP's curve) gives any part of one at the resolution asked for"
+                .into(),
+        }
+    }
+
     /// Writes the report into `dir`, made if it is not there, and returns the files written.
     pub fn write(&mut self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         std::fs::create_dir_all(dir)?;
@@ -124,6 +168,13 @@ impl Report {
         let json = dir.join("report.json");
         std::fs::write(&json, serde_json::to_string_pretty(self).expect("a report serialises"))?;
         written.push(json);
+
+        let compact = dir.join("compact.json");
+        std::fs::write(
+            &compact,
+            serde_json::to_string(&self.compact()).expect("a compact report serialises"),
+        )?;
+        written.push(compact);
 
         let summary = dir.join("summary.md");
         std::fs::write(&summary, self.markdown())?;
@@ -262,6 +313,41 @@ mod tests {
     #[test]
     fn names_become_file_names() {
         assert_eq!(slug("Fast attack, slow release"), "fast-attack-slow-release");
+    }
+
+    #[test]
+    fn a_report_with_silence_and_an_unworkable_number_reads_back() {
+        use dyno_analysis::Metric;
+        use dyno_plot::{Axis, Figure, Role, Trace};
+        let figure = Figure {
+            id: "gain".into(),
+            title: "Gain".into(),
+            x: Axis::linear("Time", "s", 0.0, 1.0),
+            y: Axis::linear("Gain", "dB", -20.0, 0.0),
+            traces: vec![Trace::new(
+                "A",
+                Role::Plugin,
+                vec![0.0, 0.5],
+                vec![f64::NEG_INFINITY, -6.0],
+            )],
+            limits: vec![],
+            marks: vec![],
+            heat: None,
+            bars: false,
+        };
+        let metrics = vec![Metric::new("x", "X", f64::NAN, "dB", "")];
+        let measured = Measured::new(
+            "A",
+            &dyno_measure::Request::Step(Default::default()),
+            48000.0,
+            metrics,
+            vec![figure],
+        );
+        let report = Report::new("A", None, vec![("step".into(), measured)]);
+        let read: Report = serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        let m = &read.measurements[0].measured;
+        assert!(m.figures[0].traces[0].ys[0].is_nan() && m.figures[0].traces[0].ys[1] == -6.0);
+        assert!(m.metrics[0].value.is_nan());
     }
 
     #[test]

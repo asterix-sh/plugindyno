@@ -176,3 +176,45 @@ fn an_interface_that_is_not_there_is_unmeasured() {
     ]);
     assert_eq!(code, 3, "one channel where two are needed is a usage error");
 }
+
+#[test]
+fn compact_is_small_and_curve_looks_closer() {
+    let out = scratch("compact");
+    let (code, json) = dyno(&[
+        "--json",
+        "--compact",
+        "measure",
+        "response",
+        &fixture("DynoFilter"),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{json}");
+    assert!(json.len() < 5000, "{} bytes", json.len());
+    let compact: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(compact["schema"], "dyno.compact/1");
+    // Findings come before the curves, for an agent reading from the top.
+    assert!(json.find("\"findings\"").unwrap() < json.find("\"figures\"").unwrap());
+    assert!(out.join("compact.json").exists());
+
+    let (code, json) = dyno(&[
+        "--json",
+        "curve",
+        out.to_str().unwrap(),
+        "response",
+        "magnitude",
+        "DynoFilter",
+        "--from",
+        "5000",
+        "--to",
+        "12000",
+        "--points",
+        "6",
+    ]);
+    assert_eq!(code, 0, "{json}");
+    let slice: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(slice["points"].as_array().unwrap().len(), 6);
+    let (code, _) = dyno(&["curve", out.to_str().unwrap(), "response", "nothing", "DynoFilter"]);
+    assert_eq!(code, 3, "a figure that is not there is a usage error");
+    let _ = std::fs::remove_dir_all(&out);
+}
