@@ -1,4 +1,4 @@
-use dyno_analysis::{Limits, Verdict, analyse_step};
+use dyno_analysis::{Limits, REACTED_DB, Verdict, analyse_step};
 use dyno_host::{Error, Processor};
 use dyno_plot::{Axis, Figure, LimitLine, Mark, Role, Trace};
 use dyno_signal::Step;
@@ -137,7 +137,7 @@ pub fn measure(
         bars: false,
     };
 
-    let expands = a.hold_db > a.before_db;
+    let expands = a.hold_db - a.before_db >= REACTED_DB;
     let mut measured = Measured::new(name, request, rate, a.metrics, vec![gain, levels]);
     if expands {
         measured

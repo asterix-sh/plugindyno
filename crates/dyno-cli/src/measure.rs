@@ -128,6 +128,8 @@ pub fn request(kind: &str, settings: Value) -> Result<Request, Problem> {
 }
 
 /// Measures one plugin, and the reference beside it when there is one, telling `setup.stage` each stage as it starts.
+/// A plugin that changes nothing fails unless `passthrough` says that is what it should do.
+#[allow(clippy::too_many_arguments)]
 pub fn one(
     helper: &Path,
     plugin: &str,
@@ -135,6 +137,7 @@ pub fn one(
     sets: &BTreeMap<String, String>,
     request: &Request,
     limits: &Limits,
+    passthrough: bool,
     setup: &Setup,
 ) -> Result<Measured, Problem> {
     let stage = setup.stage;
@@ -161,7 +164,7 @@ pub fn one(
     stage(&format!("measuring {}", chain_name(plugin)));
     let name = loaded.name();
     let measured = measure(&mut loaded, &name, request, setup.rate, limits)?;
-    Ok(match reference {
+    let mut measured = match reference {
         Some(reference) => {
             stage(&format!("loading and measuring {}", chain_name(reference)));
             let mut theirs = open(helper, reference, &BTreeMap::new(), setup)?;
@@ -169,7 +172,11 @@ pub fn one(
             compare(measured, &measure(&mut theirs, &name, request, setup.rate, limits)?)
         }
         None => measured,
-    })
+    };
+    if !passthrough {
+        measured.fail_if_unchanged();
+    }
+    Ok(measured)
 }
 
 /// Writes the report and says what it found.
@@ -296,6 +303,10 @@ pub struct SpecMeasure {
     pub set: BTreeMap<String, String>,
     #[serde(default)]
     pub limits: Limits,
+    /// The plugin should change nothing at these settings (a utility at unity, a bypass under test), so an output
+    /// that is its input bit for bit does not fail.
+    #[serde(default)]
+    pub passthrough: bool,
 }
 
 fn default_rate() -> f64 {
@@ -337,6 +348,7 @@ pub fn run(helper: &Path, spec_path: &Path, only: &[String], out: Option<PathBuf
             &sets,
             &request,
             &m.limits,
+            m.passthrough,
             &setup,
         )?;
         results.push((m.name.clone(), measured));

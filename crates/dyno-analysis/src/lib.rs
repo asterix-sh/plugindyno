@@ -22,7 +22,7 @@ pub use envelope::amplitude;
 pub use fft::{Spectrum, blackman_harris, convolve, spectrum};
 pub use filter::{Biquad, octave_band};
 pub use harmonics::{HarmonicResponse, LOBE, Tone, harmonic_responses, on_bin, tone_harmonics};
-pub use latency::{delay, onset};
+pub use latency::{delay, onset, share_near};
 pub use metric::{Limit, Limits, Metric, Verdict, judge};
 pub use null::{Residue, SILENT_DB, level_db, residue, rms};
 pub use response::{ResponseAnalysis, analyse_response, deconvolve};

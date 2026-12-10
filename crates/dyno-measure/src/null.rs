@@ -220,7 +220,7 @@ fn worked_out(
     (metrics, vec![spectrum, level])
 }
 
-fn unchanged() -> Finding {
+pub(crate) fn unchanged() -> Finding {
     Finding {
         verdict: Verdict::Info,
         text: "Its output is its input, bit for bit (once the latency it reports is taken off): at these settings it \

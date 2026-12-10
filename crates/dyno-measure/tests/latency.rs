@@ -261,3 +261,22 @@ fn randomness_is_not_blamed_on_the_block_size() {
     assert!(still.findings.iter().all(|f| !f.text.starts_with("Two renders")));
     assert_eq!(verdict(&still, "blocks.difference_dbfs").1, Verdict::Pass);
 }
+
+#[test]
+fn a_reverbs_tail_is_not_read_as_unreported_latency() {
+    // DynoReverb: eight combs, no dry sound, its first echo 25 ms in, reporting no latency, rightly: that start is
+    // its own sound, not a delay a host should take off.
+    let a = latency("DynoReverb");
+    assert_eq!(
+        verdict(&a, "latency.difference_samples").1,
+        Verdict::Pass,
+        "{:#?}\n{:#?}",
+        a.metrics,
+        a.findings
+    );
+    assert!(
+        verdict(&a, "latency.starts_samples").0 > 1000.0,
+        "where it really starts is still said"
+    );
+    assert!(a.findings[0].text.contains("echoes and a tail"), "{:?}", a.findings);
+}
