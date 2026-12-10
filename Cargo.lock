@@ -1055,6 +1055,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "dyno-analysis"
+version = "0.1.0"
+dependencies = [
+ "dyno-signal",
+ "serde",
+]
+
+[[package]]
 name = "dyno-app"
 version = "0.1.0"
 dependencies = [
@@ -1083,8 +1091,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dyno-measure"
+version = "0.1.0"
+dependencies = [
+ "dyno-analysis",
+ "dyno-host",
+ "dyno-signal",
+]
+
+[[package]]
 name = "dyno-plot"
 version = "0.1.0"
+
+[[package]]
+name = "dyno-signal"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "either"
