@@ -1,0 +1,118 @@
+//! A plugin kept loaded for a chain, so a parameter can be changed and measured again at once, without loading it
+//! again. Its helper is driven from background tasks; the lock keeps one of them at it at a time.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use dyno_analysis::Limits;
+use dyno_host::{Listed, Parameter, Plugin, find_helper};
+use dyno_measure::{Measured, Request, compare, measure, short_name};
+
+pub const RATE: f64 = 48000.0;
+pub const BLOCK: usize = 512;
+
+/// A plugin as `dyno` names it to load it: `vst3:/path/To.vst3` or `au:aufx,Subt,Manu`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginRef {
+    pub format: String,
+    pub name: String,
+    pub id: String,
+}
+
+impl PluginRef {
+    pub fn from_listed(listed: &Listed) -> Self {
+        let id = match listed.format.as_str() {
+            "au" => format!("au:{}", listed.id.rsplit('/').next().unwrap_or(&listed.id)),
+            other => format!("{other}:{}", listed.id),
+        };
+        Self {
+            format: listed.format.clone(),
+            name: listed.name.clone(),
+            id,
+        }
+    }
+
+    pub fn from_path(path: PathBuf) -> Self {
+        let id = format!("vst3:{}", path.display());
+        Self {
+            format: "vst3".into(),
+            name: short_name(&id),
+            id,
+        }
+    }
+
+    /// How `dyno` is told to load it in a command a person reads.
+    pub fn command_name(&self) -> String {
+        if self.format == "vst3" && self.id.contains('/') && !self.id.contains("/build/host/fixtures/") {
+            format!("vst3:{}", self.name)
+        } else {
+            self.id.clone()
+        }
+    }
+}
+
+/// A chain's plugin: what it is, and its helper once loaded.
+#[derive(Clone)]
+pub struct Session {
+    pub plugin: PluginRef,
+    pub parameters: Vec<Parameter>,
+    pub latency: i64,
+    handle: Arc<Mutex<Plugin>>,
+}
+
+/// Loads, prepares and warms up a plugin, and reads its parameters. Run in the background.
+pub fn open(plugin: PluginRef) -> Result<Session, String> {
+    let helper = find_helper().ok_or("dyno-host is not built: run ninja -C build/host")?;
+    let mut loaded = Plugin::load(&helper, &plugin.id, RATE, BLOCK).map_err(|e| e.to_string())?;
+    loaded.prepare(RATE, BLOCK, 2, false).map_err(|e| e.to_string())?;
+    if loaded.warm_up().map_err(|e| e.to_string())?.is_none() {
+        return Err(format!(
+            "{} stays silent: is it signed in, bypassed, or an instrument?",
+            plugin.name
+        ));
+    }
+    let (info, parameters) = loaded.describe().map_err(|e| e.to_string())?;
+    Ok(Session {
+        plugin,
+        parameters,
+        latency: info.latency,
+        handle: Arc::new(Mutex::new(loaded)),
+    })
+}
+
+/// Sets a parameter to a normalised value and gives back what the plugin now says it is. Run in the background.
+pub fn set(session: &Session, index: usize, value: f32) -> Result<(f32, String), String> {
+    let mut plugin = session.handle.lock().map_err(|_| "the plugin's helper was lost")?;
+    let set = plugin.set_value_at(index, value).map_err(|e| e.to_string())?;
+    Ok((set.value, set.text))
+}
+
+/// Measures A, and B beside it when there is one. Run in the background.
+pub fn run(a: &Session, b: Option<&Session>, request: &Request) -> Result<Measured, String> {
+    let one = |s: &Session| -> Result<Measured, String> {
+        let mut plugin = s.handle.lock().map_err(|_| "the plugin's helper was lost")?;
+        measure(&mut plugin, &s.plugin.name, request, RATE, &Limits::new()).map_err(|e| e.to_string())
+    };
+    let measured = one(a)?;
+    Ok(match b {
+        Some(b) => compare(measured, &one(b)?),
+        None => measured,
+    })
+}
+
+/// Every installed plugin, read without loading any. Run in the background.
+pub fn library() -> Result<Vec<PluginRef>, String> {
+    let helper = find_helper().ok_or("dyno-host is not built: run ninja -C build/host")?;
+    let mut all: Vec<PluginRef> = dyno_host::list(&helper, None)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(PluginRef::from_listed)
+        .collect();
+    all.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.format.cmp(&b.format))
+    });
+    Ok(all)
+}

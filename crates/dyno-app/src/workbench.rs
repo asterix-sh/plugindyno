@@ -1,29 +1,38 @@
 //! The workbench: tools down the left with the plugin chains under them, the measurement in the middle with its
-//! signal below, its numbers on the right, and the command that gives the same measurement in the status bar.
-//! Everything shown comes from a [`Measured`], so a new kind of measurement needs no code here beyond its tab.
+//! signal below, its numbers or the plugin's parameters on the right, and the command that gives the same
+//! measurement in the status bar. Everything measured comes back as a [`Measured`], so a new kind of measurement
+//! needs no code here beyond its tab. Each chain keeps its plugin loaded, so a parameter changed is measured again at
+//! once.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
-use dyno_analysis::{Limits, Metric, Verdict};
-use dyno_host::{Parameter, Plugin, find_helper};
-use dyno_measure::{Measured, Request, compare, measure};
+use dyno_analysis::{Metric, Verdict};
+use dyno_measure::{Measured, Request};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString, Styled, Window, actions,
+    div, prelude::*, px,
 };
 
 use crate::plot::{PlotView, role_colour};
+use crate::session::{self, PluginRef, Session};
 use crate::theme;
 
-const RATE: f64 = 48000.0;
-const BLOCK: usize = 512;
+actions!(plugin_dyno, [OpenPalette]);
+
+/// How far a parameter's bar is dragged to go from one end to the other.
+const DRAG_SPAN: f32 = 240.0;
+/// The most parameters listed at once; some plugins have thousands, and the filter finds the rest.
+const LISTED: usize = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tool {
@@ -36,12 +45,6 @@ enum Tool {
     Latency,
     Null,
     Speed,
-}
-
-/// A tab in a tool: a measurement it runs, or one still to be built, with the step of the plan that builds it.
-enum TabKind {
-    Runs(Request),
-    Coming(&'static str, &'static str),
 }
 
 impl Tool {
@@ -85,45 +88,48 @@ impl Tool {
         }
     }
 
-    fn tabs(self) -> Vec<TabKind> {
-        use TabKind::*;
+    /// The measurements the tool runs, one tab each.
+    fn tabs(self) -> Vec<Request> {
         match self {
-            Tool::Response => vec![Coming("Response", "4.1")],
-            Tool::Harmonics => vec![Coming("Harmonics", "4.2")],
-            Tool::Aliasing => vec![Coming("Aliasing", "4.3")],
+            Tool::Response => vec![Request::Response(Default::default())],
+            Tool::Harmonics => vec![Request::Harmonics(Default::default())],
+            Tool::Aliasing => vec![Request::Aliasing(Default::default())],
             Tool::Dynamics => vec![
-                Runs(Request::Step(Default::default())),
-                Coming("Static curve", "3.5"),
-                Coming("Attack and release", "3.5"),
+                Request::Step(Default::default()),
+                Request::Curve(Default::default()),
+                Request::Timing(Default::default()),
             ],
-            Tool::Scope => vec![Coming("Scope", "4.4")],
-            Tool::Decay => vec![Coming("Decay", "4.7")],
-            Tool::Latency => vec![Coming("Latency", "4.5")],
-            Tool::Null => vec![Coming("Null", "4.6")],
-            Tool::Speed => vec![Coming("Speed", "4.8")],
+            Tool::Scope => vec![Request::Scope(Default::default())],
+            Tool::Decay => vec![Request::Decay(Default::default())],
+            Tool::Latency => vec![Request::Latency(Default::default())],
+            Tool::Null => vec![Request::Null(Default::default())],
+            Tool::Speed => vec![Request::Speed(Default::default())],
         }
     }
 }
 
-impl TabKind {
-    fn title(&self) -> &str {
+enum Chain {
+    Empty,
+    Loading(PluginRef),
+    Ready(Box<Session>),
+    Failed(PluginRef, String),
+}
+
+impl Chain {
+    fn session(&self) -> Option<&Session> {
         match self {
-            TabKind::Runs(r) => r.title(),
-            TabKind::Coming(title, _) => title,
+            Chain::Ready(s) => Some(s),
+            _ => None,
         }
     }
-}
 
-struct Slot {
-    name: SharedString,
-    format: SharedString,
-    path: PathBuf,
-}
-
-struct Chain {
-    tag: &'static str,
-    role: &'static str,
-    plugins: Vec<Slot>,
+    fn plugin(&self) -> Option<&PluginRef> {
+        match self {
+            Chain::Empty => None,
+            Chain::Loading(p) | Chain::Failed(p, _) => Some(p),
+            Chain::Ready(s) => Some(&s.plugin),
+        }
+    }
 }
 
 enum State {
@@ -132,15 +138,30 @@ enum State {
     Failed(String),
 }
 
+/// A parameter being dragged: which, where the drag started, and its value then and now.
+struct Drag {
+    index: usize,
+    start_x: Pixels,
+    start: f32,
+    now: f32,
+}
+
 pub struct Workbench {
+    focus: FocusHandle,
     tool: Tool,
     tab: HashMap<Tool, usize>,
     figure: usize,
     side_tab: usize,
     chains: [Chain; 2],
     results: HashMap<&'static str, State>,
-    parameters: Vec<Parameter>,
+    /// Measurements asked for again while they ran: run once more when they finish.
+    again: HashSet<&'static str>,
     plot: Entity<PlotView>,
+    library: Result<Vec<PluginRef>, String>,
+    /// The palette when it is open, and the chain it picks a plugin for.
+    palette: Option<(Entity<CommandState>, usize)>,
+    filter: Entity<InputState>,
+    drag: Option<Drag>,
 }
 
 impl Workbench {
@@ -148,6 +169,32 @@ impl Workbench {
         cx.observe_window_appearance(window, |_, window, cx| theme::follow_system(window, cx))
             .detach();
 
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter parameters"));
+        cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let mut this = Self {
+            focus: cx.focus_handle(),
+            tool: Tool::Dynamics,
+            tab: HashMap::new(),
+            figure: 0,
+            side_tab: 0,
+            chains: [Chain::Empty, Chain::Empty],
+            results: HashMap::new(),
+            again: HashSet::new(),
+            plot: cx.new(|_| PlotView::new()),
+            library: Ok(vec![]),
+            palette: None,
+            filter,
+            drag: None,
+        };
+        this.focus.focus(window, cx);
+
+        // Start with the two test compressors, when they are built, so there is something to see at once.
         let fixture = |name: &str| {
             let built =
                 Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../build/host/fixtures/{name}_artefacts"));
@@ -155,59 +202,76 @@ impl Workbench {
                 .iter()
                 .map(|c| built.join(c).join("VST3").join(format!("{name}.vst3")))
                 .find(|p| p.exists())
-                .map(|path| Slot {
-                    name: name.into(),
-                    format: "VST3".into(),
-                    path,
-                })
+                .map(PluginRef::from_path)
         };
+        if let Some(a) = fixture("DynoCompFaulty") {
+            this.load(0, a, cx);
+        }
+        if let Some(b) = fixture("DynoComp") {
+            this.load(1, b, cx);
+        }
 
-        let mut this = Self {
-            tool: Tool::Dynamics,
-            tab: HashMap::new(),
-            figure: 0,
-            side_tab: 0,
-            chains: [
-                Chain {
-                    tag: "A",
-                    role: "Under test",
-                    plugins: fixture("DynoCompFaulty").into_iter().collect(),
-                },
-                Chain {
-                    tag: "B",
-                    role: "Reference",
-                    plugins: fixture("DynoComp").into_iter().collect(),
-                },
-            ],
-            results: HashMap::new(),
-            parameters: Vec::new(),
-            plot: cx.new(|_| PlotView::new()),
-        };
-        this.open_current(cx);
+        cx.spawn(async move |this, cx| {
+            let library = cx.background_spawn(async move { session::library() }).await;
+            this.update(cx, |this, cx| {
+                this.library = library;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+
         this
     }
 
-    fn current_tab(&self) -> TabKind {
+    fn load(&mut self, chain: usize, plugin: PluginRef, cx: &mut Context<Self>) {
+        self.chains[chain] = Chain::Loading(plugin.clone());
+        self.results.clear();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_spawn({
+                    let plugin = plugin.clone();
+                    async move { session::open(plugin) }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                // A later choice for the same chain wins over this one.
+                if this.chains[chain].plugin() != Some(&plugin) {
+                    return;
+                }
+                this.chains[chain] = match opened {
+                    Ok(session) => Chain::Ready(Box::new(session)),
+                    Err(e) => Chain::Failed(plugin, e),
+                };
+                this.results.clear();
+                this.open_current(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn clear(&mut self, chain: usize, cx: &mut Context<Self>) {
+        self.chains[chain] = Chain::Empty;
+        self.results.clear();
+        self.open_current(cx);
+    }
+
+    fn current_request(&self) -> Request {
         let mut tabs = self.tool.tabs();
         let i = self.tab.get(&self.tool).copied().unwrap_or(0).min(tabs.len() - 1);
         tabs.swap_remove(i)
     }
 
-    fn current_request(&self) -> Option<Request> {
-        match self.current_tab() {
-            TabKind::Runs(request) => Some(request),
-            TabKind::Coming(..) => None,
-        }
-    }
-
     /// Shows what the current tab measured, measuring it first if it has not been.
     fn open_current(&mut self, cx: &mut Context<Self>) {
         self.figure = 0;
-        let Some(request) = self.current_request() else { return };
+        let request = self.current_request();
         match self.results.get(request.kind()) {
             Some(State::Done(measured)) => {
-                let figure = measured.figures.first().cloned();
-                if let Some(figure) = figure {
+                if let Some(figure) = measured.figures.first().cloned() {
                     self.plot.update(cx, |plot, cx| plot.set(figure, cx));
                 }
             }
@@ -218,29 +282,28 @@ impl Workbench {
     }
 
     fn measure(&mut self, request: Request, cx: &mut Context<Self>) {
-        let Some(a) = self.chains[0]
-            .plugins
-            .first()
-            .map(|s| (s.name.to_string(), s.path.clone()))
-        else {
+        let Some(a) = self.chains[0].session().cloned() else {
             return;
         };
-        let b = self.chains[1]
-            .plugins
-            .first()
-            .map(|s| (s.name.to_string(), s.path.clone()));
+        let b = self.chains[1].session().cloned();
         let kind = request.kind();
+        if matches!(self.results.get(kind), Some(State::Running)) {
+            self.again.insert(kind);
+            return;
+        }
         self.results.insert(kind, State::Running);
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { run(&a, b.as_ref(), &request) }).await;
+            let result = cx
+                .background_spawn(async move { session::run(&a, b.as_ref(), &request) })
+                .await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok((measured, parameters)) => {
-                        this.parameters = parameters;
-                        let shown = this.current_request().is_some_and(|r| r.kind() == kind);
-                        if shown && let Some(figure) = measured.figures.get(this.figure).cloned() {
+                    Ok(measured) => {
+                        let shown = this.current_request().kind() == kind;
+                        let figure = measured.figures.get(this.figure).or(measured.figures.first()).cloned();
+                        if shown && let Some(figure) = figure {
                             this.plot.update(cx, |plot, cx| plot.set(figure, cx));
                         }
                         this.results.insert(kind, State::Done(Box::new(measured)));
@@ -249,6 +312,10 @@ impl Workbench {
                         this.results.insert(kind, State::Failed(e));
                     }
                 }
+                if this.again.remove(kind) && this.current_request().kind() == kind {
+                    this.results.remove(kind);
+                    this.measure(this.current_request(), cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -256,34 +323,159 @@ impl Workbench {
         .detach();
     }
 
+    /// Everything measured so far is stale; the current tab is measured again.
+    fn remeasure(&mut self, cx: &mut Context<Self>) {
+        let running: Vec<_> = self
+            .results
+            .iter()
+            .filter(|(_, s)| matches!(s, State::Running))
+            .map(|(k, _)| *k)
+            .collect();
+        self.results.retain(|_, s| matches!(s, State::Running));
+        self.again.extend(running);
+        self.measure(self.current_request(), cx);
+        cx.notify();
+    }
+
+    fn set_parameter(&mut self, index: usize, value: f32, cx: &mut Context<Self>) {
+        let Some(session) = self.chains[0].session().cloned() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let set = cx
+                .background_spawn(async move { session::set(&session, index, value) })
+                .await;
+            this.update(cx, |this, cx| {
+                if let (Ok((value, text)), Chain::Ready(session)) = (set, &mut this.chains[0])
+                    && let Some(p) = session.parameters.get_mut(index)
+                {
+                    p.value = value;
+                    p.text = text;
+                }
+                this.remeasure(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn measured(&self) -> Option<&Measured> {
-        match self.results.get(self.current_request()?.kind())? {
+        match self.results.get(self.current_request().kind())? {
             State::Done(m) => Some(m),
             _ => None,
         }
     }
 
     fn failing(&self, tool: Tool) -> bool {
-        tool.tabs().iter().any(|t| match t {
-            TabKind::Runs(r) => matches!(self.results.get(r.kind()), Some(State::Done(m)) if m.failures() > 0),
-            TabKind::Coming(..) => false,
-        })
+        tool.tabs()
+            .iter()
+            .any(|r| matches!(self.results.get(r.kind()), Some(State::Done(m)) if m.failures() > 0))
     }
 
     fn command(&self) -> String {
-        let name = |chain: &Chain| chain.plugins.first().map(|s| format!("vst3:{}", s.name));
-        let Some(request) = self.current_request() else {
-            return "dyno plugins".into();
-        };
+        let kind = self.current_request().kind();
+        let name = |chain: &Chain| chain.plugin().map(PluginRef::command_name);
         match (name(&self.chains[0]), name(&self.chains[1])) {
-            (Some(a), Some(b)) => format!("dyno measure {} {a} --ref {b} --json", request.kind()),
-            (Some(a), None) => format!("dyno measure {} {a} --json", request.kind()),
+            (Some(a), Some(b)) => format!("dyno measure {kind} {a} --ref {b} --json"),
+            (Some(a), None) => format!("dyno measure {kind} {a} --json"),
             _ => "dyno plugins".into(),
         }
     }
 
+    fn open_palette(&mut self, chain: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.focus_handle(cx).focus(window, cx);
+        self.palette = Some((state, chain));
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (state, chain) = self.palette.as_ref()?;
+        let chain = *chain;
+        let plugins = self.library.as_ref().cloned().unwrap_or_default();
+        let this = cx.entity().downgrade();
+        let confirm_this = this.clone();
+        let confirm_plugins = plugins.clone();
+
+        let tools = CommandGroup::new().label("Tools").items(
+            Tool::ALL
+                .iter()
+                .map(|t| CommandItem::new().label(t.name()).icon(Icon::new(t.icon()))),
+        );
+        let library = CommandGroup::new()
+            .label(if chain == 0 {
+                "Measure in A"
+            } else {
+                "Compare with, in B"
+            })
+            .items(plugins.iter().map(|p| {
+                CommandItem::new()
+                    .label(format!("{}  ·  {}", p.name, p.format.to_uppercase()))
+                    .keywords([p.format.clone()])
+                    .icon(Icon::new(Lucide::Layers))
+            }));
+
+        let palette = Command::new(state)
+            .group(tools)
+            .group(library)
+            .placeholder("Search plugins and tools")
+            .max_h(px(420.0))
+            .on_confirm(move |path, window, cx| {
+                let _ = confirm_this.update(cx, |this, cx| {
+                    if path.section == 0 {
+                        if let Some(&tool) = Tool::ALL.get(path.row) {
+                            this.tool = tool;
+                            this.open_current(cx);
+                        }
+                    } else if let Some(plugin) = confirm_plugins.get(path.row) {
+                        this.load(chain, plugin.clone(), cx);
+                    }
+                    this.close_palette(window, cx);
+                });
+            })
+            .on_cancel(move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.close_palette(window, cx));
+            });
+
+        Some(
+            div()
+                .id("scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .pt(px(72.0))
+                .bg(with_alpha(gpui_kit::black(), 0.35))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                )
+                .child(
+                    div()
+                        .id("palette")
+                        .w(px(560.0))
+                        .h_auto()
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().popover)
+                        .shadow_lg()
+                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(palette),
+                ),
+        )
+    }
+
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let search = h_flex()
+            .id("search")
             .w(px(420.0))
             .h(px(24.0))
             .px_2()
@@ -294,9 +486,11 @@ impl Workbench {
             .bg(cx.theme().background)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
+            .cursor_pointer()
             .child(Icon::new(IconName::Search).xsmall())
-            .child(div().flex_1().child("Search plugins, tools and commands"))
-            .child("⌘K");
+            .child(div().flex_1().child("Search plugins and tools"))
+            .child("⌘K")
+            .on_click(cx.listener(|this, _, window, cx| this.open_palette(0, window, cx)));
 
         TitleBar::new().child(
             h_flex()
@@ -305,17 +499,7 @@ impl Workbench {
                 .justify_between()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Plugin Dyno"))
                 .child(search)
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(Button::new("left").ghost().xsmall().icon(Icon::new(Lucide::PanelLeft)))
-                        .child(
-                            Button::new("right")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(Lucide::PanelRight)),
-                        ),
-                ),
+                .child(div().w(px(60.0))),
         )
     }
 
@@ -335,47 +519,95 @@ impl Workbench {
 
         let chains = SidebarMenu::new().children(self.chains.iter().enumerate().map(|(index, chain)| {
             let colour = chain_colour(index, cx);
-            let tag = chain.tag;
-            SidebarMenuItem::new(format!("{}  {}", chain.tag, chain.role))
+            let (tag, role) = if index == 0 {
+                ("A", "Under test")
+            } else {
+                ("B", "Reference")
+            };
+            let entity = cx.entity().downgrade();
+            let item = SidebarMenuItem::new(format!("{tag}  {role}"))
                 .icon(Icon::new(Lucide::Layers).text_color(colour))
                 .default_open(true)
                 .click_to_open(true)
-                .suffix(move |_, cx| div().text_xs().text_color(cx.theme().muted_foreground).child(tag))
-                .children(chain.plugins.iter().map(|slot| {
-                    let format = slot.format.clone();
-                    SidebarMenuItem::new(slot.name.clone()).suffix(move |_, cx| {
+                .suffix(move |_, _| {
+                    let entity = entity.clone();
+                    Button::new(SharedString::from(format!("add-{index}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .tooltip("Choose a plugin")
+                        .on_click(move |_, window, cx| {
+                            let _ = entity.update(cx, |this, cx| this.open_palette(index, window, cx));
+                        })
+                });
+
+            let (label, detail) = match chain {
+                Chain::Empty => return item,
+                Chain::Loading(p) => (p.name.clone(), "Loading…".to_string()),
+                Chain::Ready(s) => (s.plugin.name.clone(), s.plugin.format.to_uppercase()),
+                Chain::Failed(p, _) => (p.name.clone(), "Failed".to_string()),
+            };
+            let failed = matches!(chain, Chain::Failed(..));
+            let entity = cx.entity().downgrade();
+            item.children([SidebarMenuItem::new(label).suffix(move |_, cx| {
+                let entity = entity.clone();
+                h_flex()
+                    .gap_1()
+                    .child(
                         div()
                             .px_1()
                             .rounded(px(3.0))
                             .border_1()
                             .border_color(cx.theme().border)
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format.clone())
-                    })
-                }))
+                            .text_color(if failed {
+                                cx.theme().warning
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(detail.clone()),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("remove-{index}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip("Remove")
+                            .on_click(move |_, _, cx| {
+                                let _ = entity.update(cx, |this, cx| this.clear(index, cx));
+                            }),
+                    )
+            })])
         }));
+
+        let library = match &self.library {
+            Ok(list) if list.is_empty() => "Reading installed plugins…".to_string(),
+            Ok(list) => format!("{} plugins installed", list.len()),
+            Err(e) => e.clone(),
+        };
 
         Sidebar::new("sidebar")
             .w(px(232.0))
             .child(SidebarGroup::new("Tools").child(tools))
             .child(SidebarGroup::new("Chains").child(chains))
             .footer(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .justify_between()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(library),
+                    )
                     .child(
                         Button::new("add")
                             .ghost()
                             .small()
                             .icon(IconName::Plus)
-                            .label("Add plugin"),
-                    )
-                    .child(
-                        Button::new("settings")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(Lucide::Settings)),
+                            .label("Choose a plugin")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_palette(0, window, cx))),
                     ),
             )
     }
@@ -387,31 +619,35 @@ impl Workbench {
         let bar = TabBar::new("tabs")
             .underline()
             .selected_index(selected)
-            .children(tabs.iter().enumerate().map(|(i, t)| {
-                Tab::new()
-                    .label(t.title().to_owned())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab.insert(tool, i);
-                        this.open_current(cx);
-                    }))
+            .children(tabs.iter().enumerate().map(|(i, r)| {
+                Tab::new().label(r.title()).on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab.insert(tool, i);
+                    this.open_current(cx);
+                }))
             }));
 
-        let body: AnyElement = match &tabs[selected] {
-            TabKind::Coming(title, step) => empty(
-                Icon::new(self.tool.icon()),
-                format!("{title} is not built yet"),
-                format!("It comes with step {step} of the plan."),
+        let body: AnyElement = match &self.chains[0] {
+            Chain::Empty => empty(
+                Icon::new(IconName::Plus),
+                "Choose a plugin to measure".into(),
+                "Search the installed plugins with ⌘K, or the + beside chain A.".into(),
                 cx,
             ),
-            TabKind::Runs(request) => match (self.chains[0].plugins.is_empty(), self.results.get(request.kind())) {
-                (true, _) => empty(
-                    Icon::new(IconName::Plus),
-                    "Add a plugin to chain A".into(),
-                    "Build the test plugins (ninja -C build/host) to start with two compressors.".into(),
-                    cx,
-                ),
-                (_, Some(State::Done(_))) => div().size_full().child(self.plot.clone()).into_any_element(),
-                (_, Some(State::Failed(e))) => empty(
+            Chain::Loading(p) => empty(
+                Icon::new(Lucide::Layers),
+                format!("Loading {}…", p.name),
+                p.id.clone(),
+                cx,
+            ),
+            Chain::Failed(p, e) => empty(
+                Icon::new(Lucide::CircleAlert),
+                format!("Could not load {}", p.name),
+                e.clone(),
+                cx,
+            ),
+            Chain::Ready(_) => match self.results.get(tabs[selected].kind()) {
+                Some(State::Done(_)) => div().size_full().child(self.plot.clone()).into_any_element(),
+                Some(State::Failed(e)) => empty(
                     Icon::new(Lucide::CircleAlert),
                     "Could not measure".into(),
                     e.clone(),
@@ -438,9 +674,9 @@ impl Workbench {
     }
 
     fn legend(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let figures = self
+        let figures: Vec<String> = self
             .measured()
-            .map(|m| m.figures.iter().map(|f| f.title.clone()).collect::<Vec<_>>())
+            .map(|m| m.figures.iter().map(|f| f.title.clone()).collect())
             .unwrap_or_default();
         let switch = (figures.len() > 1).then(|| {
             TabBar::new("figures")
@@ -452,8 +688,7 @@ impl Workbench {
                         .label(title.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.figure = i;
-                            let figure = this.measured().and_then(|m| m.figures.get(i).cloned());
-                            if let Some(figure) = figure {
+                            if let Some(figure) = this.measured().and_then(|m| m.figures.get(i).cloned()) {
                                 this.plot.update(cx, |plot, cx| plot.set(figure, cx));
                             }
                             cx.notify();
@@ -466,19 +701,27 @@ impl Workbench {
             .pb_2()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .children(switch)
-            .child(div().flex_1())
+            .child(
+                div()
+                    .id("figure-switch")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .children(switch),
+            )
             .children(self.chains.iter().enumerate().filter_map(|(index, chain)| {
-                let slot = chain.plugins.first()?;
+                let plugin = chain.plugin()?;
                 Some(
                     h_flex()
+                        .flex_none()
                         .gap_2()
                         .child(div().w(px(14.0)).h(px(2.0)).bg(chain_colour(index, cx)))
-                        .child(format!("{}  {}", chain.tag, slot.name)),
+                        .child(format!("{}  {}", if index == 0 { "A" } else { "B" }, plugin.name)),
                 )
             }))
             .child(
                 h_flex()
+                    .flex_none()
                     .gap_2()
                     .child(div().size(px(7.0)).rounded_full().bg(cx.theme().warning))
                     .child("outside its limit"),
@@ -487,10 +730,9 @@ impl Workbench {
 
     fn signal_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let request = self.current_request();
-        let running = request
-            .as_ref()
-            .is_some_and(|r| matches!(self.results.get(r.kind()), Some(State::Running)));
-        let chips = request.as_ref().map(settings_chips).unwrap_or_default();
+        let running = matches!(self.results.get(request.kind()), Some(State::Running));
+        let chips = settings_chips(&request);
+        let ready = self.chains[0].session().is_some();
 
         div().px_3().pb_3().child(
             h_flex()
@@ -512,7 +754,11 @@ impl Workbench {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .px_2()
-                        .child("48 kHz · 512 samples · offline"),
+                        .child(format!(
+                            "{} kHz · {} samples · offline",
+                            session::RATE / 1000.0,
+                            session::BLOCK
+                        )),
                 )
                 .child(
                     Button::new("measure")
@@ -521,17 +767,13 @@ impl Workbench {
                         .icon(Icon::new(Lucide::Play))
                         .label("Measure")
                         .loading(running)
-                        .disabled(request.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(request) = this.current_request() {
-                                this.measure(request, cx);
-                            }
-                        })),
+                        .disabled(!ready)
+                        .on_click(cx.listener(|this, _, _, cx| this.remeasure(cx))),
                 ),
         )
     }
 
-    fn numbers(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn side_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = TabBar::new("side")
             .underline()
             .selected_index(self.side_tab)
@@ -544,15 +786,12 @@ impl Workbench {
                 cx.notify();
             })));
 
-        let body: AnyElement = match (self.measured(), self.side_tab) {
-            (Some(m), 0) => metric_list(m, cx).into_any_element(),
-            (_, 1) if !self.parameters.is_empty() => parameter_list(&self.parameters, cx).into_any_element(),
-            _ => div()
-                .p_3()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Nothing measured yet.")
-                .into_any_element(),
+        let body: AnyElement = match self.side_tab {
+            0 => match self.measured() {
+                Some(m) => metric_list(m, cx).into_any_element(),
+                None => quiet_note("Nothing measured yet.", cx),
+            },
+            _ => self.parameter_list(cx),
         };
 
         v_flex()
@@ -562,11 +801,116 @@ impl Workbench {
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
             .child(h_flex().px_3().border_b_1().border_color(cx.theme().border).child(tabs))
-            .child(div().id("numbers").flex_1().overflow_y_scroll().child(body))
+            .child(div().id("side").flex_1().overflow_y_scroll().child(body))
+    }
+
+    fn parameter_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(session) = self.chains[0].session() else {
+            return quiet_note("Choose a plugin for A to see its parameters.", cx);
+        };
+        let query = self.filter.read(cx).value().to_lowercase();
+        let matching: Vec<(usize, &dyno_host::Parameter)> = session
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.automatable && (query.is_empty() || p.name.to_lowercase().contains(&query)))
+            .collect();
+        let total = matching.len();
+        let (accent, track, quiet) = (cx.theme().info, cx.theme().border, cx.theme().muted_foreground);
+
+        v_flex()
+            .child(
+                v_flex()
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(session.plugin.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(quiet)
+                                    .child(format!("{} parameters", session.parameters.len())),
+                            ),
+                    )
+                    .child(Input::new(&self.filter).small().cleanable(true)),
+            )
+            .children(matching.into_iter().take(LISTED).map(|(index, p)| {
+                let dragging = self.drag.as_ref().filter(|d| d.index == index);
+                let value = dragging.map_or(p.value, |d| d.now);
+                let text = if dragging.is_some() {
+                    format!("{:.0} %", value * 100.0)
+                } else {
+                    p.text.clone()
+                };
+                v_flex()
+                    .id(SharedString::from(format!("param-{index}")))
+                    .px_3()
+                    .py(px(5.0))
+                    .gap_1()
+                    .cursor_ew_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.drag = Some(Drag {
+                                index,
+                                start_x: e.position.x,
+                                start: value,
+                                now: value,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        h_flex()
+                            .text_xs()
+                            .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
+                            .child(div().text_color(quiet).child(text)),
+                    )
+                    .child(
+                        div()
+                            .h(px(3.0))
+                            .w_full()
+                            .rounded_full()
+                            .bg(track)
+                            .child(div().h_full().rounded_full().bg(accent).w(gpui_kit::relative(value))),
+                    )
+            }))
+            .when(total > LISTED, |list| {
+                list.child(quiet_note(
+                    &format!("{} more: filter to find them.", total - LISTED),
+                    cx,
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn on_drag_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = &mut self.drag
+            && event.dragging()
+        {
+            let dx = f32::from(event.position.x - drag.start_x);
+            drag.now = (drag.start + dx / DRAG_SPAN).clamp(0.0, 1.0);
+            cx.notify();
+        }
+    }
+
+    fn on_drag_end(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag.take() {
+            if (drag.now - drag.start).abs() > f32::EPSILON {
+                self.set_parameter(drag.index, drag.now, cx);
+            }
+            cx.notify();
+        }
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = match self.current_request().and_then(|r| self.results.get(r.kind())) {
+        let state = match self.results.get(self.current_request().kind()) {
             None => "Nothing measured".to_string(),
             Some(State::Running) => "Measuring".to_string(),
             Some(State::Done(m)) => match m.failures() {
@@ -576,23 +920,32 @@ impl Workbench {
             },
             Some(State::Failed(_)) => "Could not measure".to_string(),
         };
+        let latency = self.chains[0]
+            .session()
+            .map(|s| format!("A reports {} samples of latency", s.latency));
         let command = self.command();
         StatusBar::new()
             .left(
                 h_flex()
+                    .flex_none()
                     .gap_3()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("Plugin Dyno {}", env!("CARGO_PKG_VERSION")))
-                    .child(state),
+                    .child(state)
+                    .children(latency),
             )
             .right(
                 h_flex()
+                    .min_w_0()
+                    .max_w(px(640.0))
                     .gap_2()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .font_family(cx.theme().mono_font_family.clone())
                             .child(command.clone()),
                     )
@@ -603,19 +956,32 @@ impl Workbench {
                             .icon(Icon::new(Lucide::Copy))
                             .tooltip("Copy as command")
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(command.clone()))
+                                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
                             }),
                     ),
             )
     }
 }
 
+impl Focusable for Workbench {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for Workbench {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .id("workbench")
+            .track_focus(&self.focus)
+            .key_context("Workbench")
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(0, window, cx)))
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_mouse_move(cx.listener(Self::on_drag_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.on_drag_end(cx)))
             .child(self.title_bar(cx))
             .child(
                 h_flex()
@@ -623,9 +989,10 @@ impl Render for Workbench {
                     .min_h_0()
                     .child(self.sidebar(cx))
                     .child(self.centre(cx))
-                    .child(self.numbers(cx)),
+                    .child(self.side_panel(cx)),
             )
             .child(self.status_bar(cx))
+            .children(self.palette(cx))
     }
 }
 
@@ -658,11 +1025,21 @@ fn settings_chips(request: &Request) -> Vec<String> {
         .map(|(k, v)| {
             let value = match v {
                 serde_json::Value::Number(n) => n.as_f64().map_or(n.to_string(), |f| format!("{f}")),
+                serde_json::Value::Array(items) => format!("{} values", items.len()),
                 other => other.to_string().trim_matches('"').to_owned(),
             };
             format!("{} {value}", k.replace('_', " "))
         })
         .collect()
+}
+
+fn quiet_note(text: &str, cx: &mut Context<Workbench>) -> AnyElement {
+    div()
+        .p_3()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.to_owned())
+        .into_any_element()
 }
 
 fn empty(icon: Icon, title: String, detail: String, cx: &mut Context<Workbench>) -> AnyElement {
@@ -671,9 +1048,17 @@ fn empty(icon: Icon, title: String, detail: String, cx: &mut Context<Workbench>)
         .items_center()
         .justify_center()
         .gap_2()
+        .px_6()
         .child(icon.large().text_color(cx.theme().muted_foreground))
         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(detail))
+        .child(
+            div()
+                .max_w(px(520.0))
+                .text_center()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(detail),
+        )
         .into_any_element()
 }
 
@@ -791,7 +1176,14 @@ fn metric_list(o: &Measured, cx: &mut Context<Workbench>) -> impl IntoElement {
                                     .text_color(quiet)
                                     .child(m.reference.map(|v| value(v, &m.unit)).unwrap_or_default()),
                             )
-                            .child(div().w(px(40.0)).text_right().text_color(quiet).child(limit))
+                            .child(
+                                div()
+                                    .w(px(56.0))
+                                    .flex_none()
+                                    .text_right()
+                                    .text_color(quiet)
+                                    .child(limit),
+                            )
                     }))
             }),
     )
@@ -806,17 +1198,6 @@ fn limit_text(l: &dyno_analysis::Limit) -> String {
     }
 }
 
-fn parameter_list(parameters: &[Parameter], cx: &mut Context<Workbench>) -> impl IntoElement {
-    v_flex().py_2().children(parameters.iter().map(|p| {
-        h_flex()
-            .px_3()
-            .py(px(4.0))
-            .text_xs()
-            .child(div().flex_1().child(p.name.clone()))
-            .child(div().text_color(cx.theme().muted_foreground).child(p.text.clone()))
-    }))
-}
-
 fn value(v: f64, unit: &str) -> String {
     let digits = if unit.is_empty() || v.abs() >= 100.0 { 0 } else { 1 };
     if unit.is_empty() {
@@ -824,27 +1205,4 @@ fn value(v: f64, unit: &str) -> String {
     } else {
         format!("{v:.digits$} {unit}")
     }
-}
-
-/// Loads A (and B), runs the measurement on each, lays B over A, and reads A's parameters.
-fn run(
-    a: &(String, PathBuf),
-    b: Option<&(String, PathBuf)>,
-    request: &Request,
-) -> Result<(Measured, Vec<Parameter>), String> {
-    let helper = find_helper().ok_or("dyno-host is not built: run ninja -C build/host")?;
-    let one = |(name, path): &(String, PathBuf)| -> Result<(Measured, Vec<Parameter>), String> {
-        let mut plugin = Plugin::load(&helper, &path.display().to_string(), RATE, BLOCK).map_err(|e| e.to_string())?;
-        plugin.prepare(RATE, BLOCK, 2, false).map_err(|e| e.to_string())?;
-        plugin.warm_up().map_err(|e| e.to_string())?;
-        let (_, parameters) = plugin.describe().map_err(|e| e.to_string())?;
-        let measured = measure(&mut plugin, name, request, RATE, &Limits::new()).map_err(|e| e.to_string())?;
-        Ok((measured, parameters))
-    };
-    let (measured, parameters) = one(a)?;
-    let measured = match b.map(one).transpose()? {
-        Some((reference, _)) => compare(measured, &reference),
-        None => measured,
-    };
-    Ok((measured, parameters))
 }

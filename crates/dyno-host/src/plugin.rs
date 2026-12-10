@@ -170,6 +170,11 @@ impl Plugin {
         self.set(json!({ "cmd": "set", "param": parameter, "value": value }))
     }
 
+    /// Sets the parameter at `index` (as [`Plugin::describe`] lists them) to a normalised value, 0 to 1.
+    pub fn set_value_at(&mut self, index: usize, value: f32) -> Result<SetResult> {
+        self.set(json!({ "cmd": "set", "param": index, "value": value }))
+    }
+
     fn set(&mut self, request: Value) -> Result<SetResult> {
         let (answer, _) = self.helper.request(request, None, self.timeout)?;
         parse(&answer)
