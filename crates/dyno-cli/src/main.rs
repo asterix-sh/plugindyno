@@ -24,6 +24,11 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// With --json, a measurement's compact form: findings, every number, and each curve cut to the points that
+    /// matter, a few KB in place of every point. `dyno curve` reads any part of the rest.
+    #[arg(long, global = true)]
+    compact: bool,
+
     /// The dyno-host helper to load plugins with (default: DYNO_HOST, beside dyno, or this repository's build).
     #[arg(long, global = true, value_name = "PATH")]
     host: Option<PathBuf>,
@@ -103,6 +108,26 @@ enum Command {
         realtime: bool,
     },
 
+    /// One curve from a report, between two x values, at the resolution asked for: dyno curve reports/cryo-1 step
+    /// gain Cryo --from 0.4 --to 0.7 --points 50. Gives the measured points, never interpolated, and the peak and dip.
+    Curve {
+        /// A report folder from dyno measure, dyno run or MCP.
+        dir: PathBuf,
+        /// The measurement, by its name in the report (its kind, for dyno measure).
+        measurement: String,
+        /// The figure's id, as compact.json lists them: magnitude, gain, spectrum.
+        figure: String,
+        /// The trace's name.
+        trace: String,
+        /// Where to start and end on the figure's x axis (default: what the figure shows).
+        #[arg(long)]
+        from: Option<f64>,
+        #[arg(long)]
+        to: Option<f64>,
+        #[arg(long, default_value_t = 64)]
+        points: usize,
+    },
+
     /// Serve Plugin Dyno's tools over the Model Context Protocol on stdio, for agents.
     Mcp,
 
@@ -156,7 +181,12 @@ fn main() -> ExitCode {
                 .collect();
             let json = json!({ "ok": true, "interfaces": found.iter().map(|i| json!({
                 "name": i.name, "outputs": i.outputs, "inputs": i.inputs, "rate": i.rate })).collect::<Vec<_>>() });
-            Ok(Found { json, text, code: 0 })
+            Ok(Found {
+                json,
+                compact: None,
+                text,
+                code: 0,
+            })
         }
         Command::Probe {
             plugin,
@@ -188,6 +218,37 @@ fn main() -> ExitCode {
             *realtime,
         ),
         Command::Run { spec, only, out } => measure::run(&helper, spec, only, out.clone()),
+        Command::Curve {
+            dir,
+            measurement,
+            figure,
+            trace,
+            from,
+            to,
+            points,
+        } => measure::curve(dir, measurement, figure, trace, (*from, *to), *points).map(|slice| {
+            let text = std::iter::once(format!(
+                "{} against {} ({} of {} points)",
+                slice.y,
+                slice.x,
+                slice.points.len(),
+                slice.held
+            ))
+            .chain(slice.points.iter().map(|[x, y]| format!("{x}\t{y}")))
+            .chain([format!(
+                "peak {} at {}, dip {} at {}",
+                slice.peak[1], slice.peak[0], slice.dip[1], slice.dip[0]
+            )])
+            .collect();
+            let mut json = serde_json::to_value(&slice).expect("a slice serialises");
+            json["ok"] = json!(true);
+            Found {
+                json,
+                compact: None,
+                text,
+                code: 0,
+            }
+        }),
         Command::Mcp => unreachable!("served above"),
     };
 
@@ -230,6 +291,9 @@ impl From<Error> for Problem {
 /// What a command found: JSON for --json, and the same as lines of text.
 struct Found {
     json: Value,
+    /// The same, small enough for an agent to read whole, for --json --compact: a measurement's findings, numbers
+    /// and curves cut to the points that matter.
+    compact: Option<String>,
     text: Vec<String>,
     code: u8,
 }
@@ -238,7 +302,10 @@ fn report(cli: &Cli, result: Result<Found, Problem>) -> ExitCode {
     match result {
         Ok(found) => {
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&found.json).unwrap());
+                match (cli.compact, &found.compact) {
+                    (true, Some(compact)) => println!("{compact}"),
+                    _ => println!("{}", serde_json::to_string_pretty(&found.json).unwrap()),
+                }
             } else {
                 for line in found.text {
                     println!("{line}");
@@ -278,6 +345,7 @@ fn plugins(helper: &std::path::Path, format: Option<&str>) -> Result<Found, Prob
 
     let text = listed.iter().map(|p| format!("{}:{}", p.format, p.name)).collect();
     Ok(Found {
+        compact: None,
         json: json!({ "ok": true, "plugins": listed }),
         text,
         code: 0,
@@ -316,6 +384,7 @@ fn describe(helper: &std::path::Path, plugin: &str) -> Result<Found, Problem> {
     }
 
     Ok(Found {
+        compact: None,
         json: json!({ "ok": true, "plugin": info, "parameters": parameters }),
         text,
         code: 0,
@@ -395,6 +464,7 @@ fn probe(
 
     Ok(Found {
         json,
+        compact: None,
         text,
         code: if silent || !finite { UNMEASURED } else { 0 },
     })

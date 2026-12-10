@@ -221,7 +221,61 @@ pub fn finish(mut report: Report, out: Option<PathBuf>) -> Result<Found, Problem
     let mut json = serde_json::to_value(&report).expect("a report serialises");
     json["ok"] = json!(true);
     json["dir"] = json!(dir.display().to_string());
-    Ok(Found { json, text, code })
+    // In its own order, findings before figures, and on one line: it is for reading whole.
+    #[derive(serde::Serialize)]
+    struct Written<'a> {
+        ok: bool,
+        dir: String,
+        #[serde(flatten)]
+        report: &'a dyno_report::CompactReport,
+    }
+    let compact = serde_json::to_string(&Written {
+        ok: true,
+        dir: dir.display().to_string(),
+        report: &report.compact(),
+    })
+    .expect("a compact report serialises");
+    Ok(Found {
+        json,
+        compact: Some(compact),
+        text,
+        code,
+    })
+}
+
+/// One trace of a report's figure between two x values (the figure's view when not given), as at most `points` of
+/// its measured points.
+pub fn curve(
+    dir: &Path,
+    measurement: &str,
+    figure: &str,
+    trace: &str,
+    (from, to): (Option<f64>, Option<f64>),
+    points: usize,
+) -> Result<dyno_measure::Slice, Problem> {
+    let path = dir.join("report.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| Problem::usage(format!("{}: {e}", path.display())))?;
+    let report: Report = serde_json::from_str(&text).map_err(|e| Problem::usage(format!("{}: {e}", path.display())))?;
+    let names = |list: Vec<&str>| list.join(", ");
+    let entry = report
+        .measurements
+        .iter()
+        .find(|e| e.name == measurement || e.measured.kind == measurement)
+        .ok_or_else(|| {
+            Problem::usage(format!(
+                "no measurement \"{measurement}\" in {}: it has {}",
+                dir.display(),
+                names(report.measurements.iter().map(|e| e.name.as_str()).collect())
+            ))
+        })?;
+    let found = entry.measured.figures.iter().find(|f| f.id == figure).ok_or_else(|| {
+        Problem::usage(format!(
+            "no figure \"{figure}\" in {measurement}: it has {}",
+            names(entry.measured.figures.iter().map(|f| f.id.as_str()).collect())
+        ))
+    })?;
+    let (view_from, view_to) = found.x.view.unwrap_or((found.x.min, found.x.max));
+    dyno_measure::curve(found, trace, from.unwrap_or(view_from), to.unwrap_or(view_to), points).map_err(Problem::usage)
 }
 
 /// A spec: what to measure on one plugin, with which settings and limits. It lives in the plugin's own repository.
