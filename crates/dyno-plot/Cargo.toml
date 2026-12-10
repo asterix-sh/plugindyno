@@ -1,0 +1,8 @@
+[package]
+name = "dyno-plot"
+description = "Plugin Dyno's pictures, apart from any way of drawing them: scales, ticks, thinning"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
