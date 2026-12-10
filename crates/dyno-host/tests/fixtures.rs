@@ -1,0 +1,159 @@
+//! The host against the test plugins in `host/fixtures`, whose right answers are known. Build them first:
+//! `cmake -S host -B build/host -G Ninja && ninja -C build/host`.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use dyno_host::{Audio, Error, Plugin, find_helper};
+
+const RATE: f64 = 48000.0;
+
+fn fixture(name: &str) -> String {
+    let artefacts =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../build/host/fixtures/{name}_artefacts"));
+    ["Release", "RelWithDebInfo", "Debug"]
+        .iter()
+        .map(|config| artefacts.join(config).join("VST3").join(format!("{name}.vst3")))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| panic!("{name}.vst3 is not built: run `ninja -C build/host`"))
+        .display()
+        .to_string()
+}
+
+fn load(name: &str) -> Plugin {
+    let helper = find_helper().expect("dyno-host is not built: run `ninja -C build/host`");
+    let mut plugin = Plugin::load(&helper, &fixture(name), RATE, 512).expect("loads");
+    plugin.prepare(RATE, 512, 2, false).expect("prepares");
+    plugin
+}
+
+/// Two different channels of noise from a fixed seed, so a swap or a mix of channels would show.
+fn noise(frames: usize) -> Audio {
+    let mut state = 0x2545_f491_u32;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state as f32 / u32::MAX as f32) * 1.6 - 0.8
+    };
+    let left: Vec<f32> = (0..frames).map(|_| next()).collect();
+    let right: Vec<f32> = (0..frames).map(|_| next()).collect();
+    Audio::from_channels(&[left, right])
+}
+
+#[test]
+fn unity_gain_passes_audio_through_bit_for_bit() {
+    let mut gain = load("DynoGain");
+    let input = noise(48000 + 123);
+    let output = gain.render(&input, None).unwrap();
+    assert_eq!(output, input);
+}
+
+#[test]
+fn block_size_does_not_change_the_output() {
+    let mut gain = load("DynoGain");
+    gain.set_text("Gain", "-6").unwrap();
+    let input = noise(10_000);
+    let big = gain.render(&input, None).unwrap();
+    let small = gain.render(&input, Some(37)).unwrap();
+    assert_eq!(big, small);
+}
+
+#[test]
+fn a_parameter_is_set_from_its_own_text() {
+    let mut gain = load("DynoGain");
+    let set = gain.set_text("Gain", "-6").unwrap();
+    assert_eq!(set.text, "-6.00", "the plugin reads back what it was given");
+
+    let input = noise(4800);
+    let output = gain.render(&input, None).unwrap();
+    let expected = 10f32.powf(-6.0 / 20.0);
+    for (o, i) in output.samples.iter().zip(&input.samples) {
+        assert!((o - i * expected).abs() < 1e-6, "{o} is not {i} at -6 dB");
+    }
+}
+
+#[test]
+fn parameters_are_described() {
+    let mut gain = load("DynoGain");
+    let (info, parameters) = gain.describe().unwrap();
+    assert_eq!(info.name, "DynoGain");
+    assert_eq!(info.format, "vst3");
+    let p = parameters.iter().find(|p| p.name == "Gain").expect("a Gain parameter");
+    assert_eq!(p.default_text.parse::<f32>().unwrap(), 0.0, "{}", p.default_text);
+    assert_eq!(p.label, "dB");
+}
+
+#[test]
+fn a_delay_reports_its_latency_and_delays_by_it() {
+    let mut delay = load("DynoDelay");
+    assert_eq!(delay.info().latency, 64);
+    let input = noise(2000);
+    let output = delay.render(&input, None).unwrap();
+    for ch in 0..2 {
+        assert!(output.channel(ch)[..64].iter().all(|&s| s == 0.0));
+        assert_eq!(output.channel(ch)[64..], input.channel(ch)[..2000 - 64]);
+    }
+}
+
+#[test]
+fn a_liar_reports_no_latency_but_delays() {
+    let mut liar = load("DynoLiar");
+    assert_eq!(liar.info().latency, 0);
+    let input = noise(2000);
+    let output = liar.render(&input, None).unwrap();
+    assert_eq!(output.channel(0)[64..], input.channel(0)[..2000 - 64]);
+}
+
+#[test]
+fn a_crash_is_reported_and_takes_nothing_else_with_it() {
+    let mut gain = load("DynoGain");
+    let mut crash = load("DynoCrash");
+
+    match crash.render(&noise(512), None) {
+        Err(Error::Crashed { command, status, .. }) => {
+            assert_eq!(command, "render");
+            assert!(status.contains("signal 11"), "{status}");
+        }
+        other => panic!("expected a crash, got {other:?}"),
+    }
+
+    assert!(
+        matches!(crash.render(&noise(512), None), Err(Error::Protocol(_))),
+        "a dead helper stays dead"
+    );
+
+    let input = noise(512);
+    assert_eq!(gain.render(&input, None).unwrap(), input, "another plugin carries on");
+}
+
+#[test]
+fn a_hang_times_out_and_the_helper_is_stopped() {
+    let mut hang = load("DynoHang");
+    hang.set_timeout(Duration::from_secs(2));
+
+    match hang.render(&noise(512), None) {
+        Err(Error::TimedOut { command, after }) => {
+            assert_eq!(command, "render");
+            assert_eq!(after, Duration::from_secs(2));
+        }
+        other => panic!("expected a timeout, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_unknown_plugin_is_refused_with_a_reason() {
+    let helper = find_helper().unwrap();
+    match Plugin::load(&helper, "vst3:/nowhere/Nothing.vst3", RATE, 512) {
+        Err(Error::Refused(reason)) => assert!(reason.contains("no plugin at"), "{reason}"),
+        Err(other) => panic!("expected a refusal, got {other}"),
+        Ok(_) => panic!("expected a refusal, got a plugin"),
+    }
+}
+
+#[test]
+fn warming_up_a_ready_plugin_is_immediate() {
+    let mut gain = load("DynoGain");
+    let took = gain.warm_up().unwrap().expect("makes sound");
+    assert!(took < Duration::from_millis(100), "{took:?}");
+}
