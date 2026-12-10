@@ -27,6 +27,10 @@ set_target_properties(dyno-host PROPERTIES CXX_VISIBILITY_PRESET hidden OBJCXX_V
 
 target_sources(dyno-host PRIVATE src/Main.cpp src/Host.cpp)
 
+# The VST3 SDK JUCE carries, for asking a plugin for its latency itself (Host.cpp, latencyOf).
+target_include_directories(dyno-host SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/JUCE/modules/juce_audio_processors_headless/format_types/VST3_SDK)
+
 target_compile_definitions(dyno-host PRIVATE
     DYNO_HOST_VERSION="${PROJECT_VERSION}"
     JUCE_PLUGINHOST_VST3=1

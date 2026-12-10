@@ -3,6 +3,12 @@
 #include <chrono>
 #include <stdexcept>
 
+#include <pluginterfaces/vst/ivstaudioprocessor.h>
+
+#if JUCE_MAC
+ #include <AudioToolbox/AudioToolbox.h>
+#endif
+
 namespace dyno
 {
 namespace
@@ -26,6 +32,39 @@ juce::String shortFormatName (const juce::String& juceName)
 juce::var object()
 {
     return juce::var (new juce::DynamicObject());
+}
+
+// The latency the plugin itself reports now. JUCE's own copy lags: for a VST3 it is read before the plugin is
+// switched on (when most set it) and corrected later through the plugin's message queue, which a busy machine can
+// leave behind the next render. So ask the plugin, and fall back on JUCE's copy for formats with no way to.
+int latencyOf (const juce::AudioPluginInstance& p)
+{
+    if (auto* vst3 = p.getVST3Client())
+    {
+        if (auto* component = vst3->getIComponentPtr())
+        {
+            Steinberg::Vst::IAudioProcessor* processor = nullptr;
+            if (component->queryInterface (Steinberg::Vst::IAudioProcessor::iid, (void**) &processor) == Steinberg::kResultOk
+                && processor != nullptr)
+            {
+                const auto samples = (int) processor->getLatencySamples();
+                processor->release();
+                return juce::jmax (0, samples);
+            }
+        }
+    }
+
+   #if JUCE_MAC
+    if (auto* au = p.getAudioUnitClient())
+    {
+        Float64 seconds = 0;
+        UInt32 size = sizeof (seconds);
+        if (AudioUnitGetProperty (au->getAudioUnitHandle(), kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &seconds, &size) == noErr)
+            return juce::jmax (0, juce::roundToInt (seconds * p.getSampleRate()));
+    }
+   #endif
+
+    return p.getLatencySamples();
 }
 
 // Runs fn on the message thread and waits for it. The reader thread must never hold up the message thread
@@ -146,14 +185,14 @@ void Host::audioProcessorParameterChanged (juce::AudioProcessor* p, int index, f
     emit (e);
 }
 
-void Host::audioProcessorChanged (juce::AudioProcessor* p, const ChangeDetails& details)
+void Host::audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details)
 {
     if (! details.latencyChanged)
         return;
 
     auto e = object();
     e.getDynamicObject()->setProperty ("event", "latency");
-    e.getDynamicObject()->setProperty ("latency", p->getLatencySamples());
+    e.getDynamicObject()->setProperty ("latency", latencyOf (plugin()));
     emit (e);
 }
 
@@ -335,7 +374,7 @@ juce::var Host::info() const
     o->setProperty ("category", d.category);
     o->setProperty ("inputs", describeBuses (p, true));
     o->setProperty ("outputs", describeBuses (p, false));
-    o->setProperty ("latency", p.getLatencySamples());
+    o->setProperty ("latency", latencyOf (p));
     o->setProperty ("tail", p.getTailLengthSeconds());
     o->setProperty ("parameters", p.getParameters().size());
     return r;
@@ -471,12 +510,6 @@ juce::var Host::prepare (const juce::var& request)
     p.setRateAndBufferSizeDetails (rate, block);
     p.prepareToPlay (rate, block);
 
-    // A VST3 that changes its latency in prepareToPlay says so through its own copy of JUCE's message queue, a
-    // different queue on the same run loop as ours, so the two are not ordered. One pass of the loop delivers the
-    // plugin's notice, which posts the host's update to our queue; a second pass runs that. Three, for margin.
-    for (int pass = 0; pass < 3; ++pass)
-        onMessageThread ([] {});
-
     prepared = true;
     blockSize = block;
     playHead.sampleRate = rate;
@@ -538,7 +571,7 @@ juce::var Host::render (const juce::var& request, const Audio& in, Audio& out)
 
     auto r = object();
     auto* o = r.getDynamicObject();
-    o->setProperty ("latency", p.getLatencySamples());
+    o->setProperty ("latency", latencyOf (p));
     o->setProperty ("block", block);
     o->setProperty ("ms", juce::Time::getMillisecondCounterHiRes() - started);
 
