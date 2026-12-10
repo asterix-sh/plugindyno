@@ -1,0 +1,13 @@
+[package]
+name = "dyno-measure"
+description = "Runs Plugin Dyno's measurements on a loaded plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dyno-analysis = { path = "../dyno-analysis" }
+dyno-host.workspace = true
+dyno-signal = { path = "../dyno-signal" }
