@@ -168,3 +168,36 @@ fn warming_up_a_ready_plugin_is_immediate() {
     let took = gain.warm_up().unwrap().expect("makes sound");
     assert!(took < Duration::from_millis(100), "{took:?}");
 }
+
+#[test]
+fn a_plugin_saying_its_latency_changed_is_an_event() {
+    let helper = find_helper().unwrap();
+    let mut delay = Plugin::load(&helper, &fixture("DynoDelay"), RATE, 512).unwrap();
+    let events = delay.take_events().expect("the events are there to take");
+    delay.prepare(RATE, 512, 2, false).unwrap();
+    let seen: Vec<_> = events.try_iter().collect();
+    assert!(seen.contains(&dyno_host::Event::Latency(64)), "{seen:?}");
+}
+
+#[test]
+fn the_helpers_own_settings_are_not_events() {
+    let helper = find_helper().unwrap();
+    let mut gain = Plugin::load(&helper, &fixture("DynoGain"), RATE, 512).unwrap();
+    let events = gain.take_events().unwrap();
+    gain.set_text("Gain", "-6").unwrap();
+    gain.describe().unwrap();
+    assert!(
+        events
+            .try_iter()
+            .all(|e| !matches!(e, dyno_host::Event::Parameter { .. }))
+    );
+}
+
+#[test]
+fn a_plugin_without_a_window_says_so() {
+    let mut gain = load("DynoGain");
+    match gain.open_editor() {
+        Err(Error::Refused(reason)) => assert!(reason.contains("no window"), "{reason}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}

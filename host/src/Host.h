@@ -1,7 +1,9 @@
 #pragma once
 
-#include <juce_audio_processors_headless/juce_audio_processors_headless.h>
+#include <juce_audio_processors/juce_audio_processors.h>
 
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -18,12 +20,13 @@ struct Audio
 
 // One plugin, loaded, configured and run on request. Every command but loading and unloading runs on the
 // thread that reads the pipe, which stands in for a host's audio thread; the plugin is made and destroyed on the
-// message thread, as formats expect.
-class Host
+// message thread, as formats expect, and so is its window. What the plugin changes by itself (a parameter moved in
+// its window, its latency) goes out through `emit` as an event.
+class Host : private juce::AudioProcessorListener
 {
 public:
-    Host();
-    ~Host();
+    explicit Host (std::function<void (juce::var)> emit);
+    ~Host() override;
 
     // Answers one command. Throws std::runtime_error with a message for the caller when it cannot.
     juce::var handle (const juce::String& command, const juce::var& request, const Audio& in, Audio& out);
@@ -50,14 +53,23 @@ private:
     juce::var render (const juce::var& request, const Audio& in, Audio& out);
     juce::var reset();
     juce::var unload();
+    juce::var openEditor();
+    juce::var closeEditor();
+
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int index, float value) override;
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override;
 
     juce::var info() const;
     juce::AudioPluginInstance& plugin() const;
     juce::AudioProcessorParameter& findParameter (const juce::var& key) const;
     juce::String resolve (const juce::String& plugin, juce::AudioPluginFormat*& format);
 
+    std::function<void (juce::var)> emit;
     juce::AudioPluginFormatManager formats;
     std::unique_ptr<juce::AudioPluginInstance> instance;
+    std::unique_ptr<juce::DocumentWindow> window;
+    // While the helper sets a parameter itself, the plugin's echo of it is not news.
+    std::atomic<bool> setting { false };
     juce::String formatName;
     PlayHead playHead;
     bool prepared = false;

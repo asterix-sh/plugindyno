@@ -91,20 +91,70 @@ juce::Optional<juce::AudioPlayHead::PositionInfo> Host::PlayHead::getPosition() 
     return info;
 }
 
-Host::Host()
+namespace
 {
-    juce::addHeadlessDefaultFormatsToManager (formats);
+// The plugin's own window. Closing it hides it; the plugin stays loaded.
+struct EditorWindow final : juce::DocumentWindow
+{
+    EditorWindow (const juce::String& name, juce::AudioProcessorEditor* editor)
+        : DocumentWindow (name, juce::Colours::black, DocumentWindow::closeButton)
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (editor, true);
+        setResizable (editor->isResizable(), false);
+        centreWithSize (getWidth(), getHeight());
+    }
+
+    void closeButtonPressed() override { setVisible (false); }
+};
+} // namespace
+
+Host::Host (std::function<void (juce::var)> emitTo) : emit (std::move (emitTo))
+{
+    juce::addDefaultFormatsToManager (formats);
 }
 
 Host::~Host() = default;
 
 void Host::unloadOnMessageThread()
 {
-    if (instance != nullptr && prepared)
-        instance->releaseResources();
+    window.reset();
+
+    if (instance != nullptr)
+    {
+        instance->removeListener (this);
+
+        if (prepared)
+            instance->releaseResources();
+    }
 
     instance.reset();
     prepared = false;
+}
+
+void Host::audioProcessorParameterChanged (juce::AudioProcessor* p, int index, float value)
+{
+    if (setting)
+        return;
+
+    auto e = object();
+    e.getDynamicObject()->setProperty ("event", "parameter");
+    e.getDynamicObject()->setProperty ("index", index);
+    e.getDynamicObject()->setProperty ("value", value);
+    if (auto* param = p->getParameters()[index])
+        e.getDynamicObject()->setProperty ("text", param->getText (value, 128));
+    emit (e);
+}
+
+void Host::audioProcessorChanged (juce::AudioProcessor* p, const ChangeDetails& details)
+{
+    if (! details.latencyChanged)
+        return;
+
+    auto e = object();
+    e.getDynamicObject()->setProperty ("event", "latency");
+    e.getDynamicObject()->setProperty ("latency", p->getLatencySamples());
+    emit (e);
 }
 
 juce::var Host::handle (const juce::String& command, const juce::var& request, const Audio& in, Audio& out)
@@ -118,6 +168,8 @@ juce::var Host::handle (const juce::String& command, const juce::var& request, c
     if (command == "render")   return render (request, in, out);
     if (command == "reset")    return reset();
     if (command == "unload")   return unload();
+    if (command == "open_editor")  return openEditor();
+    if (command == "close_editor") return closeEditor();
 
     fail ("unknown command: " + command);
 }
@@ -254,6 +306,7 @@ juce::var Host::load (const juce::var& request)
     formatName = shortFormatName (format->getName());
     playHead.sampleRate = rate;
     instance->setPlayHead (&playHead);
+    instance->addListener (this);
     prepared = false;
 
     return info();
@@ -370,9 +423,11 @@ juce::var Host::set (const juce::var& request)
     if (! (value >= 0.0f && value <= 1.0f))
         fail ("value out of 0 to 1: " + juce::String (value));
 
+    setting = true;
     param.beginChangeGesture();
     param.setValueNotifyingHost (value);
     param.endChangeGesture();
+    setting = false;
 
     auto r = object();
     auto* o = r.getDynamicObject();
@@ -503,6 +558,47 @@ juce::var Host::reset()
 juce::var Host::unload()
 {
     onMessageThread ([this] { unloadOnMessageThread(); });
+    return object();
+}
+
+juce::var Host::openEditor()
+{
+    auto& p = plugin();
+
+    if (! p.hasEditor())
+        fail (p.getName() + " has no window of its own");
+
+    juce::String error;
+    onMessageThread ([&]
+    {
+        if (window == nullptr)
+        {
+            auto* editor = p.createEditorAndMakeActive();
+
+            if (editor == nullptr)
+            {
+                error = p.getName() + " did not make its window";
+                return;
+            }
+
+            window = std::make_unique<EditorWindow> (p.getName(), editor);
+        }
+
+        juce::Process::setDockIconVisible (true);
+        juce::Process::makeForegroundProcess();
+        window->setVisible (true);
+        window->toFront (true);
+    });
+
+    if (error.isNotEmpty())
+        fail (error);
+
+    return object();
+}
+
+juce::var Host::closeEditor()
+{
+    onMessageThread ([this] { window.reset(); });
     return object();
 }
 

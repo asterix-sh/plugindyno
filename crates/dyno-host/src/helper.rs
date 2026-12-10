@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{Audio, Error, Result};
+use crate::{Audio, Error, Event, Result};
 
 const STDERR_LINES_KEPT: usize = 40;
 
@@ -24,6 +24,7 @@ pub struct Helper {
     child: Child,
     stdin: ChildStdin,
     answers: Receiver<Incoming>,
+    events: Option<Receiver<Event>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     next_seq: u64,
     dead: bool,
@@ -81,10 +82,18 @@ impl Helper {
         });
 
         let (sender, answers) = channel();
+        let (event_sender, events) = channel();
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
                 let incoming = read_answer(&mut reader);
+                // What the plugin did by itself goes to whoever took the events; nobody may have.
+                if let Incoming::Answer(line, None) = &incoming
+                    && let Some(event) = Event::from_line(line)
+                {
+                    let _ = event_sender.send(event);
+                    continue;
+                }
                 let last = !matches!(incoming, Incoming::Answer(..));
                 if sender.send(incoming).is_err() || last {
                     return;
@@ -96,6 +105,7 @@ impl Helper {
             child,
             stdin,
             answers,
+            events: Some(events),
             stderr_tail,
             next_seq: 1,
             dead: false,
@@ -198,6 +208,12 @@ impl Helper {
         self.dead = true;
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    /// What the plugin does by itself, such as a parameter moved in its own window, from now on. There is one
+    /// stream: the first caller takes it.
+    pub fn take_events(&mut self) -> Option<Receiver<Event>> {
+        self.events.take()
     }
 
     /// The helper's last lines on stderr, where plugins write too.

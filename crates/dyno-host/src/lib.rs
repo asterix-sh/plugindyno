@@ -77,3 +77,26 @@ fn tail_note(tail: &[String]) -> String {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Something a plugin did by itself, not in answer to a command.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// A parameter moved, in the plugin's own window or by the plugin: its index, normalised value and text.
+    Parameter { index: usize, value: f32, text: String },
+    /// The latency it reports changed, in samples.
+    Latency(i64),
+}
+
+impl Event {
+    fn from_line(line: &serde_json::Value) -> Option<Self> {
+        match line["event"].as_str()? {
+            "parameter" => Some(Event::Parameter {
+                index: line["index"].as_u64()? as usize,
+                value: line["value"].as_f64()? as f32,
+                text: line["text"].as_str().unwrap_or_default().to_owned(),
+            }),
+            "latency" => Some(Event::Latency(line["latency"].as_i64()?)),
+            _ => None,
+        }
+    }
+}
