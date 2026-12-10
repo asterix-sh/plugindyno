@@ -19,6 +19,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
@@ -30,7 +31,26 @@ use crate::plot::{PlotView, role_colour};
 use crate::session::{self, PluginRef, Session};
 use crate::theme;
 
-actions!(plugin_dyno, [OpenPalette]);
+actions!(
+    plugin_dyno,
+    [
+        OpenPalette,
+        MeasureNow,
+        SaveReport,
+        FitView,
+        ShowAll,
+        ExportPicture,
+        Tool1,
+        Tool2,
+        Tool3,
+        Tool4,
+        Tool5,
+        Tool6,
+        Tool7,
+        Tool8,
+        Tool9
+    ]
+);
 
 /// How far a parameter's bar is dragged to go from one end to the other.
 const DRAG_SPAN: f32 = 240.0;
@@ -247,6 +267,8 @@ pub struct Workbench {
     overrides: HashMap<(Tool, usize), serde_json::Map<String, serde_json::Value>>,
     /// The setting being edited, and its field.
     editing: Option<(String, Entity<InputState>)>,
+    /// The sections of numbers folded away.
+    collapsed: HashSet<&'static str>,
 }
 
 impl Workbench {
@@ -281,6 +303,7 @@ impl Workbench {
             saved: None,
             overrides: HashMap::new(),
             editing: None,
+            collapsed: HashSet::new(),
         };
         this.focus.focus(window, cx);
 
@@ -624,6 +647,52 @@ impl Workbench {
         }
     }
 
+    fn choose_tool(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(&tool) = Tool::ALL.get(index) {
+            self.tool = tool;
+            self.open_current(cx);
+        }
+    }
+
+    /// Writes the picture shown, as it is drawn for reports, to SVG and PNG, and shows it in the Finder.
+    fn export_picture(&mut self, cx: &mut Context<Self>) {
+        let Some(figure) = self.measured().and_then(|m| m.figures.get(self.figure).cloned()) else {
+            return;
+        };
+        let name = self.chains[0].names().unwrap_or_default().replace(' ', "-");
+        cx.spawn(async move |this, cx| {
+            let written = cx
+                .background_spawn(async move {
+                    let seconds = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let dir = std::env::current_dir()?.join("reports").join("pictures");
+                    std::fs::create_dir_all(&dir)?;
+                    let stem = dir.join(format!("{name}-{}-{seconds}", figure.id));
+                    let svg = dyno_plot::to_svg(&figure);
+                    std::fs::write(stem.with_extension("svg"), &svg)?;
+                    if let Some(png) = dyno_report::png(&svg) {
+                        std::fs::write(stem.with_extension("png"), png)?;
+                    }
+                    let _ = std::process::Command::new("open")
+                        .arg("-R")
+                        .arg(stem.with_extension("svg"))
+                        .status();
+                    std::io::Result::Ok(stem.with_extension("svg"))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.saved = Some(match written {
+                    Ok(path) => format!("Exported {}", path.display()),
+                    Err(e) => format!("Could not export: {e}"),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Writes everything measured so far as a report folder, as `dyno run` would, and shows it in the Finder.
     fn save_report(&mut self, cx: &mut Context<Self>) {
         let Some(a) = self.chains[0].ids() else {
@@ -743,6 +812,7 @@ impl Workbench {
                 .inset_0()
                 .flex()
                 .justify_center()
+                .items_start()
                 .pt(px(72.0))
                 .bg(with_alpha(gpui_kit::black(), 0.35))
                 .on_mouse_down(
@@ -767,22 +837,13 @@ impl Workbench {
     }
 
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let search = h_flex()
-            .id("search")
+        let search = Button::new("search")
+            .outline()
+            .small()
             .w(px(420.0))
-            .h(px(24.0))
-            .px_2()
-            .gap_2()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .cursor_pointer()
-            .child(Icon::new(IconName::Search).xsmall())
-            .child(div().flex_1().child("Search plugins and tools"))
-            .child("⌘K")
+            .icon(Icon::new(IconName::Search))
+            .label("Search plugins and tools          ⌘K")
+            .accessibility_label("Search plugins and tools")
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(0, window, cx)));
 
         TitleBar::new().child(
@@ -836,6 +897,11 @@ impl Workbench {
                         .xsmall()
                         .icon(IconName::Plus)
                         .tooltip("Choose a plugin")
+                        .accessibility_label(if index == 0 {
+                            "Add a plugin to A"
+                        } else {
+                            "Add a plugin to B"
+                        })
                         .on_click(move |_, window, cx| {
                             let _ = entity.update(cx, |this, cx| this.open_palette(index, window, cx));
                         })
@@ -883,6 +949,7 @@ impl Workbench {
                                     .xsmall()
                                     .icon(Icon::new(Lucide::Power))
                                     .tooltip(if bypassed { "Turn on" } else { "Bypass" })
+                                    .accessibility_label(if bypassed { "Turn on" } else { "Bypass" })
                                     .on_click(move |_, _, cx| {
                                         let _ = bypass_entity.update(cx, |this, cx| this.toggle_bypass(id, cx));
                                     }),
@@ -893,6 +960,7 @@ impl Workbench {
                                     .xsmall()
                                     .icon(IconName::Close)
                                     .tooltip("Remove")
+                                    .accessibility_label("Remove")
                                     .on_click(move |_, _, cx| {
                                         let _ = remove_entity.update(cx, |this, cx| this.remove(id, cx));
                                     }),
@@ -1051,6 +1119,37 @@ impl Workbench {
                     .overflow_x_scroll()
                     .children(switch),
             )
+            .when(self.measured().is_some(), |row| {
+                row.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .child(
+                            Button::new("fit")
+                                .ghost()
+                                .xsmall()
+                                .label("Fit")
+                                .tooltip("Fit the height to what is shown (⌘F); Option and scroll zooms it")
+                                .on_click(cx.listener(|this, _, _, cx| this.plot.update(cx, |p, cx| p.fit_y(cx)))),
+                        )
+                        .child(
+                            Button::new("show-all")
+                                .ghost()
+                                .xsmall()
+                                .label("Show all")
+                                .tooltip("Everything, on both axes (⌘0, or double-click)")
+                                .on_click(cx.listener(|this, _, _, cx| this.plot.update(cx, |p, cx| p.reset(cx)))),
+                        )
+                        .child(
+                            Button::new("export")
+                                .ghost()
+                                .xsmall()
+                                .label("Export")
+                                .tooltip("This picture as SVG and PNG (⌘E)")
+                                .on_click(cx.listener(|this, _, _, cx| this.export_picture(cx))),
+                        ),
+                )
+            })
             .children(self.chains.iter().enumerate().filter_map(|(index, chain)| {
                 let names = chain.names()?;
                 Some(
@@ -1150,7 +1249,7 @@ impl Workbench {
 
         let body: AnyElement = match self.side_tab {
             0 => match self.measured() {
-                Some(m) => metric_list(m, cx).into_any_element(),
+                Some(m) => metric_list(m, &self.collapsed, cx).into_any_element(),
                 None => quiet_note("Nothing measured yet.", cx),
             },
             _ => self.parameter_list(cx),
@@ -1331,6 +1430,7 @@ impl Workbench {
                             .xsmall()
                             .icon(Icon::new(Lucide::Copy))
                             .tooltip("Copy as command")
+                            .accessibility_label("Copy as command")
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
                             }),
@@ -1352,6 +1452,20 @@ impl Render for Workbench {
             .track_focus(&self.focus)
             .key_context("Workbench")
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(0, window, cx)))
+            .on_action(cx.listener(|this, _: &MeasureNow, _, cx| this.remeasure(cx)))
+            .on_action(cx.listener(|this, _: &SaveReport, _, cx| this.save_report(cx)))
+            .on_action(cx.listener(|this, _: &FitView, _, cx| this.plot.update(cx, |p, cx| p.fit_y(cx))))
+            .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.plot.update(cx, |p, cx| p.reset(cx))))
+            .on_action(cx.listener(|this, _: &ExportPicture, _, cx| this.export_picture(cx)))
+            .on_action(cx.listener(|this, _: &Tool1, _, cx| this.choose_tool(0, cx)))
+            .on_action(cx.listener(|this, _: &Tool2, _, cx| this.choose_tool(1, cx)))
+            .on_action(cx.listener(|this, _: &Tool3, _, cx| this.choose_tool(2, cx)))
+            .on_action(cx.listener(|this, _: &Tool4, _, cx| this.choose_tool(3, cx)))
+            .on_action(cx.listener(|this, _: &Tool5, _, cx| this.choose_tool(4, cx)))
+            .on_action(cx.listener(|this, _: &Tool6, _, cx| this.choose_tool(5, cx)))
+            .on_action(cx.listener(|this, _: &Tool7, _, cx| this.choose_tool(6, cx)))
+            .on_action(cx.listener(|this, _: &Tool8, _, cx| this.choose_tool(7, cx)))
+            .on_action(cx.listener(|this, _: &Tool9, _, cx| this.choose_tool(8, cx)))
             .relative()
             .size_full()
             .bg(cx.theme().background)
@@ -1485,7 +1599,7 @@ fn empty(icon: Icon, title: String, detail: String, cx: &mut Context<Workbench>)
         .into_any_element()
 }
 
-fn metric_list(o: &Measured, cx: &mut Context<Workbench>) -> impl IntoElement {
+fn metric_list(o: &Measured, collapsed: &HashSet<&'static str>, cx: &mut Context<Workbench>) -> impl IntoElement {
     let faults = o.failures();
     let warning = cx.theme().warning;
     let summary = if faults > 0 {
@@ -1531,7 +1645,7 @@ fn metric_list(o: &Measured, cx: &mut Context<Workbench>) -> impl IntoElement {
             )
     };
 
-    let mut sections: Vec<(&str, Vec<&Metric>)> = vec![
+    let mut sections: Vec<(&'static str, Vec<&Metric>)> = vec![
         ("Failed", vec![]),
         ("Near its limit", vec![]),
         ("Passed", vec![]),
@@ -1552,31 +1666,50 @@ fn metric_list(o: &Measured, cx: &mut Context<Workbench>) -> impl IntoElement {
             .into_iter()
             .filter(|(_, ms)| !ms.is_empty())
             .map(|(title, ms)| {
+                let shut = collapsed.contains(title);
                 v_flex()
                     .child(
-                        h_flex()
-                            .px_3()
-                            .pt_3()
-                            .pb_1()
-                            .gap_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(Icon::new(IconName::ChevronDown).xsmall())
-                            .child(title.to_uppercase())
-                            .child(ms.len().to_string()),
+                        div().px_2().pt_2().child(
+                            Button::new(SharedString::from(format!("section-{title}")))
+                                .ghost()
+                                .xsmall()
+                                .icon(if shut {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .label(format!("{}  {}", title.to_uppercase(), ms.len()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.collapsed.remove(title) {
+                                        this.collapsed.insert(title);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                     )
-                    .children(ms.into_iter().map(|m| {
+                    .children(ms.into_iter().filter(|_| !shut).enumerate().map(|(row, m)| {
                         let (hover, quiet, ink) =
                             (cx.theme().accent, cx.theme().muted_foreground, cx.theme().foreground);
                         let fail = m.verdict == Verdict::Fail;
                         let limit = m.limit.as_ref().map(limit_text).unwrap_or_default();
+                        let about = match m.limit.as_ref().and_then(|l| l.why.clone()) {
+                            Some(why) => format!("{}. Limit: {why}.", m.about),
+                            None => m.about.clone(),
+                        };
+                        let at = m.at;
                         h_flex()
+                            .id(SharedString::from(format!("metric-{title}-{row}")))
                             .px_3()
                             .py(px(3.0))
                             .gap_2()
                             .text_xs()
                             .hover(move |s| s.bg(hover))
+                            .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
+                            .when_some(at, |row, at| {
+                                row.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                                    this.plot.update(cx, |plot, cx| plot.focus(at, cx));
+                                }))
+                            })
                             .child(
                                 div()
                                     .flex_1()

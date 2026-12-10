@@ -40,6 +40,8 @@ pub fn role_colour(role: Role, index: usize, theme: &Theme) -> Hsla {
 pub struct PlotView {
     figure: Option<Rc<Figure>>,
     view: Scale,
+    /// The y axis zoomed or fitted, when it is not the figure's own.
+    y_view: Option<Scale>,
     cursor: Option<Point<Pixels>>,
     drag: Option<(Pixels, Scale)>,
     area: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -50,6 +52,7 @@ impl PlotView {
         Self {
             figure: None,
             view: Scale::Linear { min: 0.0, max: 1.0 },
+            y_view: None,
             cursor: None,
             drag: None,
             area: Rc::default(),
@@ -64,8 +67,54 @@ impl PlotView {
             .is_some_and(|f| f.id == figure.id && f.x.kind == figure.x.kind);
         if !same {
             self.view = figure.x.view_scale();
+            self.y_view = None;
         }
         self.figure = Some(Rc::new(figure));
+        cx.notify();
+    }
+
+    /// Everything the figure holds, on both axes.
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.view = self.full();
+        self.y_view = None;
+        cx.notify();
+    }
+
+    /// The y axis fitted to what the curves do in the part shown.
+    pub fn fit_y(&mut self, cx: &mut Context<Self>) {
+        let Some(figure) = &self.figure else { return };
+        let (low, high) = (
+            self.view.min().min(self.view.max()),
+            self.view.min().max(self.view.max()),
+        );
+        let shown = figure
+            .traces
+            .iter()
+            .flat_map(|t| t.xs.iter().zip(&t.ys))
+            .filter(|(x, y)| (low..=high).contains(*x) && y.is_finite())
+            .map(|(_, &y)| y);
+        let (min, max) = shown.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)));
+        if min.is_finite() && max.is_finite() {
+            let margin = ((max - min) * 0.08).max(0.1);
+            self.y_view = Some(match figure.y.kind {
+                AxisKind::Log => Scale::Log {
+                    min: (min * 0.9).max(f64::MIN_POSITIVE),
+                    max: max * 1.1,
+                },
+                AxisKind::Linear => Scale::Linear {
+                    min: min - margin,
+                    max: max + margin,
+                },
+            });
+            cx.notify();
+        }
+    }
+
+    /// Zooms to a tenth of the figure around `x`, where something was found.
+    pub fn focus(&mut self, x: f64, cx: &mut Context<Self>) {
+        let full = self.full();
+        let u = full.to_unit(x);
+        self.view = self.clamped(full.part(u - 0.05, u + 0.05));
         cx.notify();
     }
 
@@ -105,13 +154,23 @@ impl PlotView {
             ScrollDelta::Lines(l) => l.y as f64 * 20.0,
         };
         let factor = (-dy * 0.004).exp();
-        self.view = self.clamped(self.view.part(u - u * factor, u + (1.0 - u) * factor));
+        // With Option held the y axis zooms, around where the pointer is.
+        if event.modifiers.alt
+            && let (Some(figure), Some(area)) = (&self.figure, self.area.get())
+        {
+            let y = self.y_view.unwrap_or_else(|| figure.y.scale());
+            let v = 1.0 - f64::from(f32::from(event.position.y - area.origin.y) / f32::from(area.size.height));
+            self.y_view = Some(y.part(v - v * factor, v + (1.0 - v) * factor));
+        } else {
+            self.view = self.clamped(self.view.part(u - u * factor, u + (1.0 - u) * factor));
+        }
         cx.notify();
     }
 
     fn on_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.click_count == 2 {
             self.view = self.full();
+            self.y_view = None;
         } else {
             self.drag = Some((event.position.x, self.view));
         }
@@ -133,7 +192,7 @@ impl PlotView {
 impl Render for PlotView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let figure = self.figure.clone();
-        let (view, cursor) = (self.view, self.cursor);
+        let (view, y_view, cursor) = (self.view, self.y_view, self.cursor);
         let area = Rc::clone(&self.area);
 
         div()
@@ -144,7 +203,8 @@ impl Render for PlotView {
                     |_, _, _| {},
                     move |bounds, _, window, cx| {
                         if let Some(figure) = figure {
-                            paint(bounds, &figure, view, cursor, &area, window, cx);
+                            let y = y_view.unwrap_or_else(|| figure.y.scale());
+                            paint(bounds, &figure, (view, y), cursor, &area, window, cx);
                         }
                     },
                 )
@@ -181,7 +241,7 @@ fn format_value(value: f64, unit: &str, digits: usize) -> String {
 fn paint(
     bounds: Bounds<Pixels>,
     figure: &Figure,
-    view: Scale,
+    (view, y): (Scale, Scale),
     cursor: Option<Point<Pixels>>,
     area_cell: &Cell<Option<Bounds<Pixels>>>,
     window: &mut Window,
@@ -199,7 +259,6 @@ fn paint(
 
     let (left, top) = (f32::from(area.origin.x), f32::from(area.origin.y));
     let (width, height) = (f32::from(area.size.width), f32::from(area.size.height));
-    let y = figure.y.scale();
     let to_x = |v: f64| left + view.to_unit(v) as f32 * width;
     let to_y = |v: f64| top + (1.0 - y.to_unit(v).clamp(-0.05, 1.05) as f32) * height;
 
