@@ -80,6 +80,9 @@ pub struct MeasureParams {
     detail: Detail,
     /// Where to write the report (default: reports/<plugin>-<time>).
     out: Option<String>,
+    /// The plugin should change nothing (a bypass or a utility at unity): a bit-exact output passes.
+    #[serde(default)]
+    passthrough: bool,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -259,7 +262,7 @@ impl Dyno {
                 &p.set,
                 &request,
                 &limits,
-                false,
+                p.passthrough,
                 &setup,
             )?;
             // Written, as dyno measure writes it and names it, so curve can read any part of it after.
