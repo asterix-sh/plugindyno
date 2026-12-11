@@ -280,3 +280,127 @@ fn a_reverbs_tail_is_not_read_as_unreported_latency() {
     );
     assert!(a.findings[0].text.contains("echoes and a tail"), "{:?}", a.findings);
 }
+
+/// A linear-phase low-pass at 1 kHz, 1025 taps, so 512 samples late, that reports no latency: a faint pre-ring, and
+/// nearly all its energy at the peak.
+struct Fir {
+    rate: f64,
+    taps: Vec<f32>,
+    history: Vec<Vec<f32>>,
+}
+
+impl Fir {
+    fn new() -> Self {
+        let n = 1025;
+        let cut = 1000.0 / RATE;
+        let taps = (0..n)
+            .map(|i| {
+                let x = i as f64 - (n / 2) as f64;
+                let sinc = if x == 0.0 {
+                    2.0 * cut
+                } else {
+                    (2.0 * std::f64::consts::PI * cut * x).sin() / (std::f64::consts::PI * x)
+                };
+                let window = 0.42 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64).cos()
+                    + 0.08 * (4.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64).cos();
+                (sinc * window) as f32
+            })
+            .collect();
+        Fir {
+            rate: RATE,
+            taps,
+            history: vec![vec![0.0; 1025]; 2],
+        }
+    }
+}
+
+impl dyno_host::Processor for Fir {
+    fn name(&self) -> String {
+        "Fir".into()
+    }
+    fn latency(&self) -> i64 {
+        0
+    }
+    fn input_channels(&self) -> usize {
+        2
+    }
+    fn rate(&self) -> f64 {
+        self.rate
+    }
+    fn block(&self) -> usize {
+        512
+    }
+    fn channels(&self) -> usize {
+        2
+    }
+    fn realtime(&self) -> bool {
+        false
+    }
+    fn prepare(&mut self, rate: f64, _: usize, _: usize, _: bool) -> dyno_host::Result<()> {
+        self.rate = rate;
+        self.history = vec![vec![0.0; self.taps.len()]; 2];
+        Ok(())
+    }
+    fn render(&mut self, input: &dyno_host::Audio, _: Option<usize>) -> dyno_host::Result<dyno_host::Audio> {
+        let n = self.taps.len();
+        let channels: Vec<Vec<f32>> = (0..input.channels)
+            .map(|c| {
+                let history = &mut self.history[c.min(1)];
+                input
+                    .channel(c)
+                    .iter()
+                    .map(|&x| {
+                        history.rotate_right(1);
+                        history[0] = x;
+                        (0..n).map(|k| history[k] * self.taps[k]).sum()
+                    })
+                    .collect()
+            })
+            .collect();
+        Ok(dyno_host::Audio::from_channels(&channels))
+    }
+    fn render_timed(
+        &mut self,
+        input: &dyno_host::Audio,
+        block: Option<usize>,
+    ) -> dyno_host::Result<(dyno_host::Audio, Vec<f64>)> {
+        Ok((self.render(input, block)?, vec![]))
+    }
+    fn reset(&mut self) -> dyno_host::Result<()> {
+        self.history = vec![vec![0.0; self.taps.len()]; 2];
+        Ok(())
+    }
+    fn warm_up(&mut self) -> dyno_host::Result<Option<std::time::Duration>> {
+        Ok(Some(std::time::Duration::ZERO))
+    }
+}
+
+#[test]
+fn a_linear_phase_filter_that_hides_its_latency_fails() {
+    // At the rate the filter was designed for: there its start is a faint pre-ring, and almost nothing follows it
+    // closely, which once read as a reverb's tail and let any latency from none to the peak pass.
+    let settings = Latency {
+        rates: vec![RATE],
+        blocks: vec![512],
+        ..Latency::default()
+    };
+    let a = measure(
+        &mut Fir::new(),
+        "Fir",
+        &Request::Latency(settings),
+        RATE,
+        &Limits::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        verdict(&a, "latency.difference_samples").1,
+        Verdict::Fail,
+        "{:#?}",
+        a.findings
+    );
+    assert!(
+        !a.findings.iter().any(|f| f.text.contains("echoes and a tail")),
+        "{:?}",
+        a.findings
+    );
+}
