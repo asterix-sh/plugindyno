@@ -5,6 +5,7 @@ use dyno_signal::{Sweep, sine};
 use serde::{Deserialize, Serialize};
 
 use crate::harmonics::{FLOOR_DB, fault_label, spaced, span};
+use crate::latency::prepare_as;
 use crate::{Measured, Request, render_aligned};
 
 /// Samples read from each tone: fine enough bins that aliases near each other and near harmonics stay apart.
@@ -56,11 +57,15 @@ pub fn measure(
     if settings.rate == rate {
         return run(plugin, name, request, settings, limits);
     }
-    let (block, channels) = (plugin.block(), plugin.input_channels());
-    plugin.prepare(settings.rate, block, channels, false)?;
+    // Warmed up both ways, as latency and speed are, and put back as it was found: a plugin silent for a while
+    // after preparing would score its first tones as clean, and the window keeps the plugin loaded.
+    let (block, realtime) = (plugin.block(), plugin.realtime());
+    prepare_as(plugin, settings.rate, block, realtime)?;
     let measured = run(plugin, name, request, settings, limits);
-    plugin.prepare(rate, block, channels, false)?;
-    measured
+    let restored = prepare_as(plugin, rate, block, realtime);
+    let measured = measured?;
+    restored?;
+    Ok(measured)
 }
 
 fn run(

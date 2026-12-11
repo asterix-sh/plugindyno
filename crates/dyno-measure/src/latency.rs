@@ -354,7 +354,7 @@ pub fn measure(
             Finding {
                 verdict: Verdict::Info,
                 text: format!(
-                    "Only {:.0} % of what follows the input comes in the first {COPY_MS} ms after it starts, {:.0} \
+                    "Only {:.0} % of what follows the input comes within {COPY_MS} ms of its peak, and it starts {:.0} \
                      samples in at {} kHz: echoes and a tail, not a delayed copy. That start is the plugin's own \
                      sound, not a delay a host should take off, so any latency reported from none to where the \
                      output peaks is right.",
@@ -469,15 +469,19 @@ fn render(plugin: &mut dyn Processor, latency: &Latency) -> Result<Vec<Run>, Err
                 .fold(None, |least: Option<f64>, s| Some(least.map_or(s, |l| l.min(s))));
             let whole = delay(&noise, &follows, longest);
             let latest = peaks.iter().chain(&whole).copied().fold(f64::NEG_INFINITY, f64::max);
+            // Judged round the peak, not after the start: a linear-phase filter starts with a faint pre-ring and
+            // has nearly all of itself at its peak, where a reverb has little.
+            let within = (COPY_MS / 1000.0 * rate) as usize;
             let tail = starts
                 .filter(|&s| s > 0.0)
-                .map(|s| {
+                .and(whole)
+                .map(|peak| {
                     share_near(
                         &noise,
                         &follows,
                         longest,
-                        s as usize,
-                        (COPY_MS / 1000.0 * rate) as usize,
+                        (peak as usize).saturating_sub(within),
+                        2 * within,
                     )
                 })
                 .filter(|&share| share < COPY_SHARE);

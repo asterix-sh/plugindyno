@@ -107,6 +107,10 @@ enum Command {
         /// Tell the plugin it is playing live rather than bouncing.
         #[arg(long)]
         realtime: bool,
+
+        /// The plugin should change nothing (a bypass or a utility at unity): a bit-exact output passes.
+        #[arg(long)]
+        passthrough: bool,
     },
 
     /// One curve from a report, between two x values, at the resolution asked for: dyno curve reports/comp-1 step
@@ -156,14 +160,19 @@ fn main() -> ExitCode {
         }
     };
 
-    let Some(helper) = cli.host.clone().or_else(find_helper) else {
-        return report(
-            &cli,
-            Err(Problem::usage("dyno-host is not built and DYNO_HOST is not set")),
-        );
+    // Found only for what loads a plugin: curve reads a report and interfaces asks the sound card.
+    let found = cli.host.clone().or_else(find_helper);
+    let helper = || {
+        found
+            .clone()
+            .ok_or_else(|| Problem::usage("dyno-host is not built and DYNO_HOST is not set"))
     };
 
     if let Command::Mcp = cli.command {
+        let helper = match helper() {
+            Ok(helper) => helper,
+            Err(problem) => return report(&cli, Err(problem)),
+        };
         return match mcp::serve(helper) {
             Ok(()) => ExitCode::SUCCESS,
             Err(problem) => {
@@ -174,8 +183,8 @@ fn main() -> ExitCode {
     }
 
     let result = match &cli.command {
-        Command::Plugins { format } => plugins(&helper, format.as_deref()),
-        Command::Describe { plugin } => describe(&helper, plugin),
+        Command::Plugins { format } => helper().and_then(|helper| plugins(&helper, format.as_deref())),
+        Command::Describe { plugin } => helper().and_then(|helper| describe(&helper, plugin)),
         Command::Interfaces => {
             let found = dyno_hardware::interfaces();
             let text = found
@@ -197,7 +206,7 @@ fn main() -> ExitCode {
             rate,
             block,
             realtime,
-        } => probe(&helper, plugin, sets, *rate, *block, *realtime),
+        } => helper().and_then(|helper| probe(&helper, plugin, sets, *rate, *block, *realtime)),
         Command::Measure {
             kind,
             plugin,
@@ -208,19 +217,23 @@ fn main() -> ExitCode {
             rate,
             block,
             realtime,
-        } => measure_command(
-            &helper,
-            kind,
-            plugin,
-            reference.as_deref(),
-            with.as_deref(),
-            sets,
-            out.clone(),
-            *rate,
-            *block,
-            *realtime,
-        ),
-        Command::Run { spec, only, out } => measure::run(&helper, spec, only, out.clone()),
+            passthrough,
+        } => helper().and_then(|helper| {
+            measure_command(
+                &helper,
+                kind,
+                plugin,
+                reference.as_deref(),
+                with.as_deref(),
+                sets,
+                out.clone(),
+                *rate,
+                *block,
+                *realtime,
+                *passthrough,
+            )
+        }),
+        Command::Run { spec, only, out } => helper().and_then(|helper| measure::run(&helper, spec, only, out.clone())),
         Command::Curve {
             dir,
             measurement,
@@ -496,6 +509,7 @@ fn measure_command(
     rate: f64,
     block: usize,
     realtime: bool,
+    passthrough: bool,
 ) -> Result<Found, Problem> {
     let settings = match with {
         Some(text) => serde_json::from_str(text).map_err(|e| Problem::usage(format!("--with: {e}")))?,
@@ -515,7 +529,7 @@ fn measure_command(
         &parse_sets(sets)?,
         &request,
         &Default::default(),
-        false,
+        passthrough,
         &setup,
     )?;
     measure::finish(

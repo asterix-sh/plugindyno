@@ -523,8 +523,10 @@ static float valueForText (juce::AudioProcessorParameter& param, const juce::Str
 
     const auto rising = at (1.0f) >= at (0.0f);
 
+    // Out of its range: refused, not the clamped value the plugin's own reading gives, which would be measured as if
+    // asked for.
     if (wanted < juce::jmin (at (0.0f), at (1.0f)) || wanted > juce::jmax (at (0.0f), at (1.0f)))
-        return value;
+        fail (param.getName (128) + " goes from " + param.getText (0.0f, 128) + " to " + param.getText (1.0f, 128) + ", not " + text);
 
     // The values whose text reads `wanted` are a run (an integer's text covers half a step either side of it): its
     // first value, then its last, and the middle of the two.
