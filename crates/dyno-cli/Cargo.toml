@@ -21,6 +21,7 @@ dyno-measure = { path = "../dyno-measure" }
 dyno-plot = { path = "../dyno-plot" }
 dyno-report = { path = "../dyno-report" }
 dyno-signal = { path = "../dyno-signal" }
+hound = "3.5"
 rmcp = { version = "3.13", features = ["server", "macros", "transport-io"] }
 schemars = "1"
 serde.workspace = true
