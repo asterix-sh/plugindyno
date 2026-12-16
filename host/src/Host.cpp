@@ -203,6 +203,9 @@ juce::var Host::handle (const juce::String& command, const juce::var& request, c
     if (command == "load")     return load (request);
     if (command == "describe") return describe();
     if (command == "set")      return set (request);
+    if (command == "programs") return programs();
+    if (command == "program")  return program (request);
+    if (command == "tempo")    return tempo (request);
     if (command == "prepare")  return prepare (request);
     if (command == "render")   return render (request, in, out);
     if (command == "reset")    return reset();
@@ -576,6 +579,84 @@ juce::var Host::set (const juce::var& request)
     o->setProperty ("value", param.getValue());
     o->setProperty ("text", param.getText (param.getValue(), 128));
     return r;
+}
+
+// The plugin's own programs, its factory presets as a host lists them. A plugin with one program and no name for it
+// has none to choose from.
+juce::var Host::programs()
+{
+    auto& p = plugin();
+    juce::Array<juce::var> names;
+
+    for (int i = 0; i < p.getNumPrograms(); ++i)
+        names.add (p.getProgramName (i));
+
+    if (names.size() == 1 && names[0].toString().isEmpty())
+        names.clear();
+
+    auto r = object();
+    r.getDynamicObject()->setProperty ("programs", names);
+    r.getDynamicObject()->setProperty ("current", names.isEmpty() ? -1 : p.getCurrentProgram());
+    return r;
+}
+
+// Chooses a program by its name (in any case) or its index. Hosts change programs on the message thread, and a
+// plugin moving its parameters to a program's may expect to be there.
+juce::var Host::program (const juce::var& request)
+{
+    auto& p = plugin();
+    const auto listed = programs()["programs"];
+    const auto count = listed.size();
+    int index = -1;
+
+    if (request["name"].isString())
+    {
+        for (int i = 0; i < count; ++i)
+            if (listed[i].toString().equalsIgnoreCase (request["name"].toString()))
+                index = i;
+
+        if (index < 0)
+        {
+            juce::StringArray names;
+            for (int i = 0; i < count; ++i)
+                names.add (listed[i].toString());
+
+            fail (p.getName() + " has no program called \"" + request["name"].toString() + "\""
+                  + (names.isEmpty() ? juce::String (": it has none") : ": it has " + names.joinIntoString (", ")));
+        }
+    }
+    else if (request["index"].isInt() || request["index"].isInt64())
+    {
+        index = (int) request["index"];
+
+        if (! juce::isPositiveAndBelow (index, count))
+            fail (p.getName() + " has " + juce::String (count) + " programs, so none at index " + juce::String (index));
+    }
+    else
+    {
+        fail ("program needs a name or an index");
+    }
+
+    setting = true;
+    onMessageThread ([&] { p.setCurrentProgram (index); });
+    setting = false;
+
+    auto r = object();
+    r.getDynamicObject()->setProperty ("index", index);
+    r.getDynamicObject()->setProperty ("name", listed[index]);
+    return r;
+}
+
+// The tempo the play head reports from now on, for plugins that follow the host's (a delay in note values).
+juce::var Host::tempo (const juce::var& request)
+{
+    const auto bpm = (double) request["bpm"];
+
+    if (! (bpm > 0.0 && bpm <= 999.0))
+        fail ("the tempo must be above 0 and at most 999 bpm, not " + request["bpm"].toString());
+
+    playHead.bpm = bpm;
+    return object();
 }
 
 juce::var Host::prepare (const juce::var& request)

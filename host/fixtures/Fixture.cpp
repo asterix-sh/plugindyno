@@ -1,4 +1,4 @@
-// One small effect built seven ways (DYNO_FIXTURE_KIND), so the host and the measurements are tested on plugins
+// One small effect built eight ways (DYNO_FIXTURE_KIND), so the host and the measurements are tested on plugins
 // whose right answer is known:
 //   0 gain   output = input times the gain in dB; at 0 dB the output is the input, bit for bit
 //   1 delay  delays by 64 samples and reports 64 samples of latency
@@ -8,6 +8,7 @@
 //   5 comp   a plain compressor: peak detector, threshold -24 dB, ratio 4:1, attack 1 ms, release 80 ms
 //   6 faulty the same with the two faults a level step shows and a faceplate hides: its gain reduction rings
 //            (overshooting the attack), and its release first digs deeper before letting go
+//   7 programs the gain with three factory programs that set it: Unity (0 dB), Half (-6.02 dB) and Quarter (-12.04 dB)
 //
 // Each has a Gain in dB and a Mode, Plain or Fast, that changes nothing: a choice for setting parameters by text, and
 // an id for setting them by index (see the Mode parameter).
@@ -18,6 +19,15 @@ namespace
 {
 constexpr int delaySamples = 64;
 constexpr bool isCompressor = DYNO_FIXTURE_KIND == 5 || DYNO_FIXTURE_KIND == 6;
+constexpr bool hasPrograms = DYNO_FIXTURE_KIND == 7;
+
+struct Program
+{
+    const char* name;
+    float gain;
+};
+
+constexpr std::array<Program, 3> programs { { { "Unity", 0.0f }, { "Half", -6.0206f }, { "Quarter", -12.0412f } } };
 
 // The gain reduction, in dB above zero, of the two compressors.
 class Compressor
@@ -106,10 +116,24 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    int getNumPrograms() override { return hasPrograms ? (int) programs.size() : 1; }
+    int getCurrentProgram() override { return program; }
+
+    void setCurrentProgram (int index) override
+    {
+        if (! hasPrograms || ! juce::isPositiveAndBelow (index, (int) programs.size()))
+            return;
+
+        program = index;
+        gain->setValueNotifyingHost (gain->convertTo0to1 (programs[(size_t) index].gain));
+    }
+
+    const juce::String getProgramName (int index) override
+    {
+        return hasPrograms && juce::isPositiveAndBelow (index, (int) programs.size()) ? juce::String (programs[(size_t) index].name)
+                                                                                      : juce::String();
+    }
+
     void changeProgramName (int, const juce::String&) override {}
     bool hasEditor() const override { return false; }
     juce::AudioProcessorEditor* createEditor() override { return nullptr; }
@@ -205,6 +229,7 @@ private:
     juce::AudioBuffer<float> line;
     Compressor compressor;
     int writeIndex = 0;
+    int program = 0;
 };
 } // namespace
 

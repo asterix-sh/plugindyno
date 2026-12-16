@@ -37,6 +37,7 @@ dyno_add_fixture(DynoCrash      Crsh Fixture.cpp KIND 3)
 dyno_add_fixture(DynoHang       Hang Fixture.cpp KIND 4)
 dyno_add_fixture(DynoComp       Comp Fixture.cpp KIND 5)
 dyno_add_fixture(DynoCompFaulty Fcmp Fixture.cpp KIND 6)
+dyno_add_fixture(DynoPrograms   Prog Fixture.cpp KIND 7)
 
 dyno_add_fixture(DynoSaturator Satu Saturator.cpp)
 dyno_add_fixture(DynoQuadratic Quad Quadratic.cpp)

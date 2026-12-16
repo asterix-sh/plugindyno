@@ -49,6 +49,9 @@ private:
     juce::var load (const juce::var& request);
     juce::var describe();
     juce::var set (const juce::var& request);
+    juce::var programs();
+    juce::var program (const juce::var& request);
+    juce::var tempo (const juce::var& request);
     juce::var prepare (const juce::var& request);
     juce::var render (const juce::var& request, const Audio& in, Audio& out);
     juce::var reset();

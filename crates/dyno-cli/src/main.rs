@@ -4,6 +4,7 @@
 
 mod mcp;
 mod measure;
+mod render;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -135,6 +136,40 @@ enum Command {
         points: usize,
     },
 
+    /// Put a WAV file through a plugin, as a DAW bounces it offline: dyno render vst3:Comp --in dry.wav --out wet.wav
+    /// --preset "Vocal" --set "Ratio=4:1". Writes a 32-bit float WAV at the input's rate, with the plugin's latency
+    /// taken off and its tail kept until it falls silent.
+    Render {
+        plugin: String,
+
+        #[arg(long = "in", value_name = "WAV")]
+        input: PathBuf,
+
+        #[arg(long, value_name = "WAV")]
+        out: PathBuf,
+
+        /// One of the plugin's own programs (its factory presets), by name. `dyno describe` lists them.
+        #[arg(long, value_name = "NAME")]
+        preset: Option<String>,
+
+        /// A parameter by id or name, set from the plugin's own text for a value, after the preset: --set "Ratio=8:1".
+        /// Repeatable.
+        #[arg(long = "set", value_name = "NAME=TEXT")]
+        sets: Vec<String>,
+
+        #[arg(long, default_value_t = 512)]
+        block: usize,
+
+        /// The tempo the host reports, for plugins that follow it (default 120).
+        #[arg(long)]
+        bpm: Option<f64>,
+
+        /// Seconds rendered after the input ends (default: the plugin's own tail, at most 30 s). The tail is cut where
+        /// it falls silent.
+        #[arg(long)]
+        tail: Option<f64>,
+    },
+
     /// Serve Plugin Dyno's tools over the Model Context Protocol on stdio, for agents.
     Mcp,
 
@@ -231,6 +266,30 @@ fn main() -> ExitCode {
                 *block,
                 *realtime,
                 *passthrough,
+            )
+        }),
+        Command::Render {
+            plugin,
+            input,
+            out,
+            preset,
+            sets,
+            block,
+            bpm,
+            tail,
+        } => helper().and_then(|helper| {
+            render::render(
+                &helper,
+                plugin,
+                input,
+                out,
+                &render::Settings {
+                    preset: preset.as_deref(),
+                    sets,
+                    block: *block,
+                    bpm: *bpm,
+                    tail: *tail,
+                },
             )
         }),
         Command::Run { spec, only, out } => helper().and_then(|helper| measure::run(&helper, spec, only, out.clone())),
@@ -373,6 +432,7 @@ fn plugins(helper: &std::path::Path, format: Option<&str>) -> Result<Found, Prob
 fn describe(helper: &std::path::Path, plugin: &str) -> Result<Found, Problem> {
     let mut loaded = Plugin::load(helper, plugin, 48000.0, 512)?;
     let (info, parameters) = loaded.describe()?;
+    let (programs, _) = loaded.programs()?;
 
     let mut text = vec![
         format!(
@@ -401,9 +461,13 @@ fn describe(helper: &std::path::Path, plugin: &str) -> Result<Found, Problem> {
         text.push(format!("    {:<28} {}", p.name, p.text));
     }
 
+    if !programs.is_empty() {
+        text.push(format!("  {} programs: {}", programs.len(), programs.join(", ")));
+    }
+
     Ok(Found {
         compact: None,
-        json: json!({ "ok": true, "plugin": info, "parameters": parameters }),
+        json: json!({ "ok": true, "plugin": info, "parameters": parameters, "programs": programs }),
         text,
         code: 0,
     })

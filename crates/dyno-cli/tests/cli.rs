@@ -339,3 +339,185 @@ fn a_step_too_short_for_its_tone_is_a_usage_error() {
     assert_eq!(code, 3, "{json}");
     assert!(json.contains("before must last"), "{json}");
 }
+
+fn write_wav(path: &std::path::Path, channels: &[Vec<f32>], rate: u32) {
+    let spec = hound::WavSpec {
+        channels: channels.len() as u16,
+        sample_rate: rate,
+        bits_per_sample: 24,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    for i in 0..channels[0].len() {
+        for channel in channels {
+            writer.write_sample((channel[i] * 8_388_608.0) as i32).unwrap();
+        }
+    }
+    writer.finalize().unwrap();
+}
+
+fn read_wav(path: &std::path::Path) -> (hound::WavSpec, Vec<Vec<f32>>) {
+    let mut reader = hound::WavReader::open(path).unwrap();
+    let spec = reader.spec();
+    let all: Vec<f32> = reader.samples::<f32>().map(Result::unwrap).collect();
+    let n = spec.channels as usize;
+    let each = (0..n)
+        .map(|c| all.iter().skip(c).step_by(n).copied().collect())
+        .collect();
+    (spec, each)
+}
+
+/// A quiet chord at 44.1 kHz, different on each side.
+fn chord(frames: usize) -> Vec<Vec<f32>> {
+    let tone = |f: f32, i: usize| 0.2 * (std::f32::consts::TAU * f * i as f32 / 44100.0).sin();
+    vec![
+        (0..frames).map(|i| tone(220.0, i) + tone(330.0, i)).collect(),
+        (0..frames).map(|i| tone(277.0, i) + tone(415.0, i)).collect(),
+    ]
+}
+
+#[test]
+fn a_file_is_rendered_through_a_program_and_a_setting_over_it() {
+    let dir = scratch("render-program");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (dry, half, quarter) = (dir.join("dry.wav"), dir.join("half.wav"), dir.join("quarter.wav"));
+    let input = chord(44100);
+    write_wav(&dry, &input, 44100);
+
+    let plugin = fixture("DynoPrograms");
+    let (code, json) = dyno(&[
+        "--json",
+        "render",
+        &plugin,
+        "--in",
+        dry.to_str().unwrap(),
+        "--out",
+        half.to_str().unwrap(),
+        "--preset",
+        "Half",
+    ]);
+    assert_eq!(code, 0, "{json}");
+    let answer: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(answer["program"], "Half");
+
+    let (spec, wet) = read_wav(&half);
+    assert_eq!(spec.sample_rate, 44100);
+    assert_eq!(spec.sample_format, hound::SampleFormat::Float);
+    assert_eq!(wet[0].len(), 44100, "a gain has no tail");
+    let g = 10f32.powf(-6.02 / 20.0);
+    for (w, d) in wet.iter().zip(&input) {
+        for (w, d) in w.iter().zip(d) {
+            assert!((w - d * g).abs() < 1e-6, "{w} is not {d} at -6.02 dB");
+        }
+    }
+
+    let (code, _) = dyno(&[
+        "render",
+        &plugin,
+        "--in",
+        dry.to_str().unwrap(),
+        "--out",
+        quarter.to_str().unwrap(),
+        "--preset",
+        "Half",
+        "--set",
+        "Gain=-12.04",
+    ]);
+    assert_eq!(code, 0);
+    let (_, wet) = read_wav(&quarter);
+    let g = 10f32.powf(-12.04 / 20.0);
+    assert!((wet[1][1000] - input[1][1000] * g).abs() < 1e-6);
+}
+
+#[test]
+fn a_render_takes_off_the_latency_the_plugin_reports() {
+    let dir = scratch("render-latency");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (dry, wet) = (dir.join("dry.wav"), dir.join("wet.wav"));
+    let input = chord(30_000);
+    write_wav(&dry, &input, 44100);
+
+    let (code, json) = dyno(&[
+        "--json",
+        "render",
+        &fixture("DynoDelay"),
+        "--in",
+        dry.to_str().unwrap(),
+        "--out",
+        wet.to_str().unwrap(),
+        "--block",
+        "100",
+    ]);
+    assert_eq!(code, 0, "{json}");
+    assert!(json.contains("\"latency\": 64"), "{json}");
+    let (_, out) = read_wav(&wet);
+    for (w, d) in out.iter().zip(&input) {
+        assert_eq!(w.len(), d.len());
+        assert!(
+            w.iter().zip(d).all(|(w, d)| (w - d).abs() < 1e-6),
+            "lined up with the input"
+        );
+    }
+}
+
+#[test]
+fn a_render_keeps_the_tail_until_it_falls_silent() {
+    let dir = scratch("render-tail");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (dry, wet, cut) = (dir.join("dry.wav"), dir.join("wet.wav"), dir.join("cut.wav"));
+    write_wav(&dry, &chord(4410), 44100);
+
+    let reverb = fixture("DynoReverb");
+    let (code, _) = dyno(&[
+        "render",
+        &reverb,
+        "--in",
+        dry.to_str().unwrap(),
+        "--out",
+        wet.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0);
+    let (_, out) = read_wav(&wet);
+    let tail = out[0].len() as f64 / 44100.0 - 0.1;
+    // 60 dB a second from about -10 dBFS reaches -120 dBFS after about 1.8 s, and the plugin promises 2 s at most.
+    assert!((1.5..=2.001).contains(&tail), "a tail of {tail} s");
+    assert!(
+        out[0][out[0].len() - 200..].iter().any(|s| *s != 0.0),
+        "cut where it falls silent, not after"
+    );
+
+    let (code, _) = dyno(&[
+        "render",
+        &reverb,
+        "--in",
+        dry.to_str().unwrap(),
+        "--out",
+        cut.to_str().unwrap(),
+        "--tail",
+        "0",
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(read_wav(&cut).1[0].len(), 4410);
+}
+
+#[test]
+fn a_preset_the_plugin_does_not_have_is_refused_with_the_ones_it_does() {
+    let dir = scratch("render-refused");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dry = dir.join("dry.wav");
+    write_wav(&dry, &chord(1000), 44100);
+    let (code, json) = dyno(&[
+        "--json",
+        "render",
+        &fixture("DynoPrograms"),
+        "--in",
+        dry.to_str().unwrap(),
+        "--out",
+        dir.join("wet.wav").to_str().unwrap(),
+        "--preset",
+        "Twice",
+    ]);
+    assert_eq!(code, 2);
+    assert!(json.contains("Unity, Half, Quarter"), "{json}");
+    assert!(!dir.join("wet.wav").exists());
+}

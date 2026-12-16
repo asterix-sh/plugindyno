@@ -77,6 +77,12 @@ For Claude Code:
 claude mcp add plugin-dyno -- /path/to/plugindyno/target/release/dyno mcp
 ```
 
+`dyno render <plugin> --in dry.wav --out wet.wav` puts a sound file through a plugin as a DAW bounces it offline:
+`--preset <name>` chooses one of its own programs (`dyno describe` lists them), `--set "Ratio=8:1"` sets a
+parameter over it, `--bpm` gives the tempo the host reports. The output is a 32-bit float WAV at the input's rate,
+lined up with the input (the plugin's latency taken off), with its tail kept until it falls silent (at most the
+plugin's own tail or 30 s; `--tail` sets it).
+
 Anywhere a plugin goes, a chain goes too (`"vst3:EQ + vst3:Compressor"`, measured as one), and so does outboard
 gear through an audio interface: `dyno interfaces` lists them, and `hw:<name>` (or `hw:<name>:out=3,4:in=3,4`)
 plays the signals out of two outputs and records them from two inputs, with the loop's round trip measured first

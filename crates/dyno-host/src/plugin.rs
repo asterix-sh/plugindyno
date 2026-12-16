@@ -175,6 +175,31 @@ impl Plugin {
         self.set(json!({ "cmd": "set", "param": index, "value": value }))
     }
 
+    /// The plugin's own programs, its factory presets as a host lists them, and the index of the one chosen (`None`
+    /// when it says none is, as after a user preset).
+    pub fn programs(&mut self) -> Result<(Vec<String>, Option<usize>)> {
+        let (answer, _) = self.helper.request(json!({ "cmd": "programs" }), None, self.timeout)?;
+        let names = parse(&answer["programs"])?;
+        let current = answer["current"].as_u64().map(|i| i as usize);
+        Ok((names, current))
+    }
+
+    /// Chooses one of its programs by name, in any case. A name it does not have is refused, with the ones it has.
+    /// Returns the index chosen.
+    pub fn select_program(&mut self, name: &str) -> Result<usize> {
+        let (answer, _) = self
+            .helper
+            .request(json!({ "cmd": "program", "name": name }), None, self.timeout)?;
+        parse(&answer["index"])
+    }
+
+    /// The tempo the host reports to the plugin from now on, in beats a minute (120 unless set).
+    pub fn set_tempo(&mut self, bpm: f64) -> Result<()> {
+        self.helper
+            .request(json!({ "cmd": "tempo", "bpm": bpm }), None, self.timeout)
+            .map(|_| ())
+    }
+
     fn set(&mut self, request: Value) -> Result<SetResult> {
         let (answer, _) = self.helper.request(request, None, self.timeout)?;
         parse(&answer)
