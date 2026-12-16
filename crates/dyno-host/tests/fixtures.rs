@@ -273,3 +273,27 @@ fn a_block_of_nothing_is_refused_not_hung() {
         Err(Error::Refused(_))
     ));
 }
+
+#[test]
+fn a_program_is_chosen_by_name_and_sets_what_it_holds() {
+    let mut gain = load("DynoPrograms");
+    let (names, current) = gain.programs().unwrap();
+    assert_eq!(names, ["Unity", "Half", "Quarter"]);
+    assert_eq!(current, Some(0));
+
+    assert_eq!(gain.select_program("quarter").unwrap(), 2);
+    let (_, parameters) = gain.describe().unwrap();
+    let level = parameters.iter().find(|p| p.name == "Gain").unwrap();
+    assert_eq!(level.text, "-12.04");
+    assert_eq!(gain.programs().unwrap().1, Some(2));
+}
+
+#[test]
+fn a_program_it_does_not_have_is_refused_with_the_ones_it_does() {
+    let mut gain = load("DynoPrograms");
+    match gain.select_program("Twice") {
+        Err(Error::Refused(reason)) => assert!(reason.contains("Unity, Half, Quarter"), "{reason}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(load("DynoGain").programs().unwrap().0.is_empty());
+}
