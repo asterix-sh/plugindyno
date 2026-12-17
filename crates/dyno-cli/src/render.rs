@@ -1,5 +1,9 @@
 //! `dyno render`: a sound file put through a plugin, as a DAW bounces it offline.
 
+use std::collections::hash_map::RandomState;
+use std::fs::OpenOptions;
+use std::hash::{BuildHasher, Hasher};
+use std::io::BufWriter;
 use std::path::Path;
 
 use dyno_host::{Audio, Plugin};
@@ -246,8 +250,15 @@ fn write_wav(path: &Path, audio: &Audio, rate: f64) -> Result<(), Problem> {
     if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| failed(e.into()))?;
     }
+    // A name nobody can guess ahead, as std's hasher keys are random, and opened only if nothing is there yet.
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let part = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
+    let key = RandomState::new().build_hasher().finish();
+    let part = path.with_file_name(format!(".{name}.{}.{key:016x}.part", std::process::id()));
+    write_via(&part, path, audio, rate).map_err(failed)
+}
+
+fn write_via(part: &Path, path: &Path, audio: &Audio, rate: f64) -> Result<(), hound::Error> {
+    let file = OpenOptions::new().write(true).create_new(true).open(part)?;
     let spec = hound::WavSpec {
         channels: audio.channels as u16,
         sample_rate: rate.round() as u32,
@@ -255,19 +266,19 @@ fn write_wav(path: &Path, audio: &Audio, rate: f64) -> Result<(), Problem> {
         sample_format: hound::SampleFormat::Float,
     };
     let written = (|| {
-        let mut writer = hound::WavWriter::create(&part, spec)?;
+        let mut writer = hound::WavWriter::new(BufWriter::new(file), spec)?;
         for i in 0..audio.frames {
             for c in 0..audio.channels {
                 writer.write_sample(audio.channel(c)[i])?;
             }
         }
         writer.finalize()?;
-        std::fs::rename(&part, path).map_err(hound::Error::from)
+        std::fs::rename(part, path).map_err(hound::Error::from)
     })();
     if written.is_err() {
-        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(part);
     }
-    written.map_err(failed)
+    written
 }
 
 #[cfg(test)]
@@ -297,6 +308,31 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["wet.wav"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_write_never_goes_through_whatever_is_already_at_its_part_file() {
+        let dir = std::env::temp_dir().join(format!("dyno-render-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (victim, part, wet) = (dir.join("victim"), dir.join(".wet.wav.part"), dir.join("wet.wav"));
+        std::fs::write(&victim, b"victim").unwrap();
+        let audio = Audio::from_channels(&[vec![0.25; 100]]);
+
+        std::fs::write(&part, b"there").unwrap();
+        assert!(write_via(&part, &wet, &audio, 48000.0).is_err());
+        assert_eq!(std::fs::read(&part).unwrap(), b"there");
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&part).unwrap();
+            std::os::unix::fs::symlink(&victim, &part).unwrap();
+            assert!(write_via(&part, &wet, &audio, 48000.0).is_err());
+            assert!(part.symlink_metadata().unwrap().file_type().is_symlink());
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+        assert!(!wet.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
