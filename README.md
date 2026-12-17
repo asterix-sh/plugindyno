@@ -81,7 +81,8 @@ claude mcp add plugin-dyno -- /path/to/plugindyno/target/release/dyno mcp
 `--preset <name>` chooses one of its own programs (`dyno describe` lists them), `--set "Ratio=8:1"` sets a
 parameter over it, `--bpm` gives the tempo the host reports. The output is a 32-bit float WAV at the input's rate,
 lined up with the input (the plugin's latency taken off), with its tail kept until it falls silent (at most the
-plugin's own tail or 30 s; `--tail` sets it).
+plugin's own tail or 30 s; `--tail` sets it). It never writes over its input, and an output already there is kept
+unless `--overwrite` is given; the file appears only once it is written whole.
 
 Anywhere a plugin goes, a chain goes too (`"vst3:EQ + vst3:Compressor"`, measured as one), and so does outboard
 gear through an audio interface: `dyno interfaces` lists them, and `hw:<name>` (or `hw:<name>:out=3,4:in=3,4`)
