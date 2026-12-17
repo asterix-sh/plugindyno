@@ -521,3 +521,69 @@ fn a_preset_the_plugin_does_not_have_is_refused_with_the_ones_it_does() {
     assert!(json.contains("Unity, Half, Quarter"), "{json}");
     assert!(!dir.join("wet.wav").exists());
 }
+
+/// Refusals come before a plugin is loaded, so these need no helper: one that is not there shows how far they got.
+fn render_without_helper(
+    dir: &std::path::Path,
+    dry: &std::path::Path,
+    wet: &std::path::Path,
+    more: &[&str],
+) -> (i32, String) {
+    let host = dir.join("no-helper");
+    let mut args = vec![
+        "--json",
+        "--host",
+        host.to_str().unwrap(),
+        "render",
+        "vst3:Anything",
+        "--in",
+        dry.to_str().unwrap(),
+        "--out",
+        wet.to_str().unwrap(),
+    ];
+    args.extend_from_slice(more);
+    dyno(&args)
+}
+
+#[test]
+fn a_render_never_writes_over_its_own_input() {
+    let dir = scratch("render-onto-input");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dry = dir.join("dry.wav");
+    write_wav(&dry, &chord(1000), 44100);
+    let before = std::fs::read(&dry).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dry, dir.join("alias.wav")).unwrap();
+
+    let mut outs = vec![dry.clone(), dir.join(".").join("dry.wav")];
+    if cfg!(unix) {
+        outs.push(dir.join("alias.wav"));
+    }
+    for wet in outs {
+        let (code, json) = render_without_helper(&dir, &dry, &wet, &["--overwrite"]);
+        assert_eq!(code, 3, "{}: {json}", wet.display());
+        assert!(json.contains("is the input"), "{json}");
+        assert_eq!(std::fs::read(&dry).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_render_replaces_an_existing_output_only_when_told_to() {
+    let dir = scratch("render-existing");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dry = dir.join("dry.wav");
+    write_wav(&dry, &chord(1000), 44100);
+    let wet = dir.join("wet.wav");
+    std::fs::write(&wet, b"kept").unwrap();
+
+    let (code, json) = render_without_helper(&dir, &dry, &wet, &[]);
+    assert_eq!(code, 3, "{json}");
+    assert!(json.contains("--overwrite"), "{json}");
+    assert_eq!(std::fs::read(&wet).unwrap(), b"kept");
+
+    // Past the check, the render fails on the missing helper, and a failed render leaves the old output whole.
+    let (code, json) = render_without_helper(&dir, &dry, &wet, &["--overwrite"]);
+    assert_eq!(code, 2, "{json}");
+    assert!(json.contains("\"spawn\""), "{json}");
+    assert_eq!(std::fs::read(&wet).unwrap(), b"kept");
+}

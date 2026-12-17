@@ -168,6 +168,10 @@ enum Command {
         /// it falls silent.
         #[arg(long)]
         tail: Option<f64>,
+
+        /// Replace the output if it is already there. It is never the input.
+        #[arg(long)]
+        overwrite: bool,
     },
 
     /// Serve Plugin Dyno's tools over the Model Context Protocol on stdio, for agents.
@@ -277,6 +281,7 @@ fn main() -> ExitCode {
             block,
             bpm,
             tail,
+            overwrite,
         } => helper().and_then(|helper| {
             render::render(
                 &helper,
@@ -289,6 +294,7 @@ fn main() -> ExitCode {
                     block: *block,
                     bpm: *bpm,
                     tail: *tail,
+                    overwrite: *overwrite,
                 },
             )
         }),

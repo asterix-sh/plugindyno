@@ -1,5 +1,9 @@
 //! `dyno render`: a sound file put through a plugin, as a DAW bounces it offline.
 
+use std::collections::hash_map::RandomState;
+use std::fs::OpenOptions;
+use std::hash::{BuildHasher, Hasher};
+use std::io::BufWriter;
 use std::path::Path;
 
 use dyno_host::{Audio, Plugin};
@@ -20,6 +24,7 @@ pub struct Settings<'a> {
     pub block: usize,
     pub bpm: Option<f64>,
     pub tail: Option<f64>,
+    pub overwrite: bool,
 }
 
 pub fn render(helper: &Path, plugin: &str, input: &Path, out: &Path, settings: &Settings) -> Result<Found, Problem> {
@@ -30,6 +35,18 @@ pub fn render(helper: &Path, plugin: &str, input: &Path, out: &Path, settings: &
         return Err(Problem::usage(format!("--tail is seconds, 0 or more, not {tail}")));
     }
     let sets = parse_sets(settings.sets)?;
+    if same_file(input, out) {
+        return Err(Problem::usage(format!(
+            "{} is the input: give the output another name",
+            out.display()
+        )));
+    }
+    if !settings.overwrite && out.symlink_metadata().is_ok() {
+        return Err(Problem::usage(format!(
+            "{} is already there: --overwrite replaces it",
+            out.display()
+        )));
+    }
     let (dry, rate) = read_wav(input)?;
 
     let mut loaded = Plugin::load(helper, plugin, rate, settings.block)?;
@@ -210,6 +227,20 @@ fn read_wav(path: &Path) -> Result<(Audio, f64), Problem> {
     Ok((Audio::from_channels(&each), spec.sample_rate as f64))
 }
 
+/// Whether two paths name one file, however they get there (a link, `..`, another spelling).
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((a.metadata(), b.metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
+/// Written beside the output and moved over it once whole, so a failed write never leaves half a file there.
 fn write_wav(path: &Path, audio: &Audio, rate: f64) -> Result<(), Problem> {
     let failed = |e: hound::Error| Problem {
         code: UNMEASURED,
@@ -219,17 +250,89 @@ fn write_wav(path: &Path, audio: &Audio, rate: f64) -> Result<(), Problem> {
     if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| failed(e.into()))?;
     }
+    // A name nobody can guess ahead, as std's hasher keys are random, and opened only if nothing is there yet.
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let key = RandomState::new().build_hasher().finish();
+    let part = path.with_file_name(format!(".{name}.{}.{key:016x}.part", std::process::id()));
+    write_via(&part, path, audio, rate).map_err(failed)
+}
+
+fn write_via(part: &Path, path: &Path, audio: &Audio, rate: f64) -> Result<(), hound::Error> {
+    let file = OpenOptions::new().write(true).create_new(true).open(part)?;
     let spec = hound::WavSpec {
         channels: audio.channels as u16,
         sample_rate: rate.round() as u32,
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
     };
-    let mut writer = hound::WavWriter::create(path, spec).map_err(failed)?;
-    for i in 0..audio.frames {
-        for c in 0..audio.channels {
-            writer.write_sample(audio.channel(c)[i]).map_err(failed)?;
+    let written = (|| {
+        let mut writer = hound::WavWriter::new(BufWriter::new(file), spec)?;
+        for i in 0..audio.frames {
+            for c in 0..audio.channels {
+                writer.write_sample(audio.channel(c)[i])?;
+            }
         }
+        writer.finalize()?;
+        std::fs::rename(part, path).map_err(hound::Error::from)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(part);
     }
-    writer.finalize().map_err(failed)
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_replaces_the_file_whole_and_leaves_nothing_beside_it() {
+        let dir = std::env::temp_dir().join(format!("dyno-render-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wet = dir.join("wet.wav");
+        std::fs::write(&wet, b"old").unwrap();
+
+        write_wav(
+            &wet,
+            &Audio::from_channels(&[vec![0.25; 100], vec![-0.5; 100]]),
+            48000.0,
+        )
+        .map_err(|p| p.message)
+        .unwrap();
+        let (audio, rate) = read_wav(&wet).map_err(|p| p.message).unwrap();
+        assert_eq!((audio.channels, audio.frames, rate), (2, 100, 48000.0));
+        assert_eq!(audio.channel(1)[99], -0.5);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["wet.wav"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_write_never_goes_through_whatever_is_already_at_its_part_file() {
+        let dir = std::env::temp_dir().join(format!("dyno-render-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (victim, part, wet) = (dir.join("victim"), dir.join(".wet.wav.part"), dir.join("wet.wav"));
+        std::fs::write(&victim, b"victim").unwrap();
+        let audio = Audio::from_channels(&[vec![0.25; 100]]);
+
+        std::fs::write(&part, b"there").unwrap();
+        assert!(write_via(&part, &wet, &audio, 48000.0).is_err());
+        assert_eq!(std::fs::read(&part).unwrap(), b"there");
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&part).unwrap();
+            std::os::unix::fs::symlink(&victim, &part).unwrap();
+            assert!(write_via(&part, &wet, &audio, 48000.0).is_err());
+            assert!(part.symlink_metadata().unwrap().file_type().is_symlink());
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+        assert!(!wet.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
