@@ -320,7 +320,9 @@ fn default_block() -> usize {
 pub fn run(helper: &Path, spec_path: &Path, only: &[String], out: Option<PathBuf>) -> Result<Found, Problem> {
     let text =
         std::fs::read_to_string(spec_path).map_err(|e| Problem::usage(format!("{}: {e}", spec_path.display())))?;
-    let spec: Spec = toml::from_str(&text).map_err(|e| Problem::usage(format!("{}: {e}", spec_path.display())))?;
+    let mut spec: Spec = toml::from_str(&text).map_err(|e| Problem::usage(format!("{}: {e}", spec_path.display())))?;
+    spec.plugin = beside(spec_path, &spec.plugin);
+    spec.reference = spec.reference.map(|r| beside(spec_path, &r));
     let setup = Setup {
         rate: spec.rate,
         block: spec.block,
@@ -362,6 +364,27 @@ pub fn run(helper: &Path, spec_path: &Path, only: &[String], out: Option<PathBuf
     finish(Report::new(&spec.plugin, spec.reference.as_deref(), results), out)
 }
 
+/// A spec kept in a plugin's own repository names its build by a path from where the spec is: each plugin in a row
+/// given as a relative path to a bundle is read from the spec's folder. Names and absolute paths are left alone.
+fn beside(spec_path: &Path, plugins: &str) -> String {
+    let folder = spec_path.parent().unwrap_or(Path::new(""));
+    plugins
+        .split(" + ")
+        .map(|one| {
+            let one = one.trim();
+            let path = Path::new(one);
+            let bundle = one.ends_with(".vst3") || one.ends_with(".component");
+            if bundle && path.is_relative() && !one.contains(':') {
+                let joined = folder.join(path);
+                std::path::absolute(&joined).unwrap_or(joined).display().to_string()
+            } else {
+                one.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
 pub fn verdict_word(v: Verdict) -> &'static str {
     match v {
         Verdict::Fail => "FAIL",
@@ -383,4 +406,27 @@ fn slug(name: &str) -> String {
         })
         .collect();
     s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beside;
+    use std::path::Path;
+
+    #[test]
+    fn a_bundle_named_from_a_spec_is_found_beside_the_spec() {
+        let spec = Path::new("/plugins/gain/dyno.toml");
+        assert_eq!(beside(spec, "build/Gain.vst3"), "/plugins/gain/build/Gain.vst3");
+        assert_eq!(beside(spec, "/abs/Gain.vst3"), "/abs/Gain.vst3");
+        assert_eq!(beside(spec, "vst3:DynoComp"), "vst3:DynoComp");
+        assert_eq!(
+            beside(spec, "au:Reference + build/Gain.vst3"),
+            "au:Reference + /plugins/gain/build/Gain.vst3"
+        );
+        let here = beside(Path::new("dyno.toml"), "build/Gain.vst3");
+        assert!(
+            Path::new(&here).is_absolute() && here.ends_with("build/Gain.vst3"),
+            "{here}"
+        );
+    }
 }
