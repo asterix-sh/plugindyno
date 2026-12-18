@@ -55,6 +55,9 @@ pub struct Parameter {
     pub discrete: bool,
     pub boolean: bool,
     pub automatable: bool,
+    /// The bypass the format gives the host (a VST3's bypass parameter), not one of the plugin's own controls.
+    #[serde(default)]
+    pub bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<String>>,
 }
@@ -226,6 +229,33 @@ impl Plugin {
         self.render_with(input, block, false).map(|(audio, _)| audio)
     }
 
+    /// Puts `input` through the plugin as a host's bypass does (`processBlockBypassed`): a plugin is expected to pass
+    /// it untouched, as late as the latency it reports.
+    pub fn render_bypassed(&mut self, input: &Audio, block: Option<usize>) -> Result<Audio> {
+        let mut request = json!({ "cmd": "render", "bypassed": true });
+        if let Some(block) = block {
+            request["block"] = json!(block);
+        }
+        let real_time = Duration::from_secs_f64(input.frames as f64 / self.rate);
+        let (_, audio) = self
+            .helper
+            .request(request, Some(input), self.timeout.max(real_time * 5))?;
+        audio.ok_or_else(|| Error::Protocol("render answered without audio".into()))
+    }
+
+    /// The plugin's saved state, as a host keeps it in a project: opaque, in base64.
+    pub fn state(&mut self) -> Result<String> {
+        let (answer, _) = self.helper.request(json!({ "cmd": "state" }), None, self.timeout)?;
+        parse(&answer["state"])
+    }
+
+    /// Gives back a state [`Plugin::state`] gave, as a host does when it opens a project.
+    pub fn restore(&mut self, state: &str) -> Result<()> {
+        self.helper
+            .request(json!({ "cmd": "restore", "state": state }), None, self.timeout)
+            .map(|_| ())
+    }
+
     /// Renders as [`Plugin::render`] does, and gives how long the plugin took over each block, in microseconds.
     pub fn render_timed(&mut self, input: &Audio, block: Option<usize>) -> Result<(Audio, Vec<f64>)> {
         let (audio, answer) = self.render_with(input, block, true)?;
@@ -275,6 +305,14 @@ impl Plugin {
     pub fn reset(&mut self) -> Result<()> {
         self.helper
             .request(json!({ "cmd": "reset" }), None, self.timeout)
+            .map(|_| ())
+    }
+
+    /// What a DAW does when its transport stops: a VST3 has its processing turned off and on, which calls its reset
+    /// and nothing more; an Audio Unit is reset. Unlike [`Plugin::reset`] it is not prepared again.
+    pub fn stop(&mut self) -> Result<()> {
+        self.helper
+            .request(json!({ "cmd": "reset", "stop": true }), None, self.timeout)
             .map(|_| ())
     }
 
