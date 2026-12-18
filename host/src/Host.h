@@ -54,7 +54,9 @@ private:
     juce::var tempo (const juce::var& request);
     juce::var prepare (const juce::var& request);
     juce::var render (const juce::var& request, const Audio& in, Audio& out);
-    juce::var reset();
+    juce::var reset (const juce::var& request);
+    juce::var state();
+    juce::var restore (const juce::var& request);
     juce::var unload();
     juce::var openEditor();
     juce::var closeEditor();

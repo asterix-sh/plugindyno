@@ -60,7 +60,8 @@ pub enum Detail {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct MeasureParams {
-    /// What to measure: step, curve, timing, response, harmonics, aliasing, scope, decay, latency, null or speed.
+    /// What to measure: step, curve, timing, response, harmonics, aliasing, scope, decay, latency, null, speed or
+    /// behaviour.
     kind: String,
     plugin: String,
     /// A reference plugin measured the same way and laid over.
@@ -217,7 +218,7 @@ impl Dyno {
     }
 
     #[tool(
-        description = "Measure what a plugin does to sound. Kinds: step (a level step's attack, release, overshoot and dip), curve (static curve: threshold, ratio, knee), timing (attack and release across step sizes), response (magnitude, phase, group delay), harmonics (THD, each harmonic), aliasing, scope (waves and transfer curve), decay (reverb tails), latency (measured against reported), null (residue against dry or itself) and speed (time per block). Every number comes with its verdict against its limit (fail, near, pass, or info with no limit). Writes a report folder and returns what it found as sentences, worst first, each ending in its metric id in brackets, then the measurement as compact JSON (every number with its limit and verdict, each curve cut to the points that matter, with its peak and dip; detail: full for every point), then its figures as pictures. Use curve to look closer at any part."
+        description = "Measure what a plugin does to sound. Kinds: step (a level step's attack, release, overshoot and dip), curve (static curve: threshold, ratio, knee), timing (attack and release across step sizes), response (magnitude, phase, group delay), harmonics (THD, each harmonic), aliasing, scope (waves and transfer curve), decay (reverb tails), latency (measured against reported), null (residue against dry or itself), speed (time per block) and behaviour (how it behaves as a host drives it: settings from the first sample, a stop, a press saved on, parameters thrown about, full-scale corners, 44.1 against 192 kHz, the host's bypass, block sizes with automation). Every number comes with its verdict against its limit (fail, near, pass, or info with no limit). Writes a report folder and returns what it found as sentences, worst first, each ending in its metric id in brackets, then the measurement as compact JSON (every number with its limit and verdict, each curve cut to the points that matter, with its peak and dip; detail: full for every point), then its figures as pictures. Use curve to look closer at any part."
     )]
     async fn measure(
         &self,

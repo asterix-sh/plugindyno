@@ -166,6 +166,25 @@ pub fn white_noise(db: f64, frames: usize, seed: u64) -> Vec<f32> {
     (0..frames).map(|_| (next() * scale) as f32).collect()
 }
 
+/// Noise with a normal distribution from a fixed seed, scaled so its largest sample is exactly full scale: as loud
+/// as audio can be, with the few rare peaks real sound has rather than uniform noise's many.
+pub fn full_scale_noise(frames: usize, seed: u64) -> Vec<f32> {
+    let uniform = white_noise(0.0, frames * 2, seed);
+    // Box and Muller: two uniform values in (0, 1] to one normal.
+    let normal: Vec<f64> = uniform
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[a, b]| {
+            let u = ((*a as f64 / 3f64.sqrt() + 1.0) / 2.0).clamp(1e-12, 1.0);
+            let v = (*b as f64 / 3f64.sqrt() + 1.0) / 2.0;
+            (-2.0 * u.ln()).sqrt() * (TAU * v).cos()
+        })
+        .collect();
+    let peak = normal.iter().fold(0f64, |m, x| m.max(x.abs())).max(1e-12);
+    normal.into_iter().map(|x| (x / peak) as f32).collect()
+}
+
 /// Pink noise (falling 3 dB an octave) at `db` dBFS RMS from a fixed seed, by Paul Kellett's filter on white noise.
 pub fn pink_noise(db: f64, frames: usize, seed: u64) -> Vec<f32> {
     let white = white_noise(0.0, frames, seed);

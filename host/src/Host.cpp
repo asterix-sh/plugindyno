@@ -67,6 +67,30 @@ int latencyOf (const juce::AudioPluginInstance& p)
     return p.getLatencySamples();
 }
 
+// What a DAW does when its transport stops, which is all most do between playing: a VST3's processing turned off
+// and on, which a plugin hears as its reset and nothing more. JUCE's own reset switches it off and on as well, which
+// prepares it again and so hides a reset that forgets to clear. An Audio Unit's reset is already only that.
+void stopAsADaw (juce::AudioPluginInstance& p)
+{
+    if (auto* vst3 = p.getVST3Client())
+    {
+        if (auto* component = vst3->getIComponentPtr())
+        {
+            Steinberg::Vst::IAudioProcessor* processor = nullptr;
+            if (component->queryInterface (Steinberg::Vst::IAudioProcessor::iid, (void**) &processor) == Steinberg::kResultOk
+                && processor != nullptr)
+            {
+                processor->setProcessing (false);
+                processor->setProcessing (true);
+                processor->release();
+                return;
+            }
+        }
+    }
+
+    p.reset();
+}
+
 // Runs fn on the message thread and waits for it. The reader thread must never hold up the message thread
 // while it waits, or a plugin that needs it during creation (AUv3) would deadlock.
 template <typename Fn>
@@ -208,7 +232,9 @@ juce::var Host::handle (const juce::String& command, const juce::var& request, c
     if (command == "tempo")    return tempo (request);
     if (command == "prepare")  return prepare (request);
     if (command == "render")   return render (request, in, out);
-    if (command == "reset")    return reset();
+    if (command == "reset")    return reset (request);
+    if (command == "state")    return state();
+    if (command == "restore")  return restore (request);
     if (command == "unload")   return unload();
     if (command == "open_editor")  return openEditor();
     if (command == "close_editor") return closeEditor();
@@ -421,6 +447,7 @@ juce::var Host::describe()
         o->setProperty ("discrete", param->isDiscrete());
         o->setProperty ("boolean", param->isBoolean());
         o->setProperty ("automatable", param->isAutomatable());
+        o->setProperty ("bypass", param == p.getBypassParameter());
 
         if (param->isDiscrete() && param->getNumSteps() <= 64)
         {
@@ -727,6 +754,8 @@ juce::var Host::render (const juce::var& request, const Audio& in, Audio& out)
     juce::AudioBuffer<float> buffer (width, block);
     juce::MidiBuffer midi;
     const auto timed = (bool) request["timings"];
+    // As a host's bypass: a VST3 hears it as its bypass parameter, and is expected to keep its latency.
+    const auto bypassed = (bool) request["bypassed"];
     juce::Array<juce::var> timings;
     const auto started = juce::Time::getMillisecondCounterHiRes();
 
@@ -741,7 +770,10 @@ juce::var Host::render (const juce::var& request, const Audio& in, Audio& out)
             buffer.copyFrom (ch, 0, in.samples.data() + (size_t) (ch % in.channels) * (size_t) in.frames + (size_t) start, n);
 
         const auto blockStarted = std::chrono::steady_clock::now();
-        p.processBlock (buffer, midi);
+        if (bypassed)
+            p.processBlockBypassed (buffer, midi);
+        else
+            p.processBlock (buffer, midi);
 
         if (timed)
             timings.add (std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now() - blockStarted).count());
@@ -764,10 +796,36 @@ juce::var Host::render (const juce::var& request, const Audio& in, Audio& out)
     return r;
 }
 
-juce::var Host::reset()
+juce::var Host::reset (const juce::var& request)
 {
-    plugin().reset();
+    if ((bool) request["stop"])
+        stopAsADaw (plugin());
+    else
+        plugin().reset();
+
     playHead.samples = 0;
+    return object();
+}
+
+// The plugin's saved state, as a host keeps it in a project, in base64.
+juce::var Host::state()
+{
+    juce::MemoryBlock data;
+    plugin().getStateInformation (data);
+    auto r = object();
+    r.getDynamicObject()->setProperty ("state", data.toBase64Encoding());
+    return r;
+}
+
+// Gives the plugin a saved state back, as a host does when it opens a project.
+juce::var Host::restore (const juce::var& request)
+{
+    juce::MemoryBlock data;
+
+    if (! data.fromBase64Encoding (request["state"].toString()))
+        fail ("restore needs a state in base64, as state gives it");
+
+    plugin().setStateInformation (data.getData(), (int) data.getSize());
     return object();
 }
 

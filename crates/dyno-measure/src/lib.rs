@@ -3,6 +3,7 @@
 //! and MCP all go through here, so a measurement is the same wherever it is run.
 
 mod aliasing;
+mod behaviour;
 mod compact;
 mod curve;
 mod decay;
@@ -17,6 +18,7 @@ mod step;
 mod timing;
 
 pub use aliasing::Aliasing;
+pub use behaviour::{Behaviour, Check, Skip, default_behaviour_limits};
 pub use compact::{Compact, CompactFigure, CompactHeat, CompactMetric, CompactTrace, Slice, compact, curve};
 pub use curve::Curve;
 pub use decay::Decay;
@@ -61,6 +63,9 @@ pub enum Request {
     Response(Response),
     /// A long log sweep and what follows it: how a tail dies away, overall and by octave.
     Decay(Decay),
+    /// How the plugin behaves as a host drives it: settings from the first sample, a stop, a press saved on,
+    /// parameters thrown about, full-scale corners, two sample rates, the host's bypass and block sizes.
+    Behaviour(Behaviour),
 }
 
 impl Request {
@@ -77,6 +82,7 @@ impl Request {
             Request::Scope(_) => "scope",
             Request::Response(_) => "response",
             Request::Decay(_) => "decay",
+            Request::Behaviour(_) => "behaviour",
         }
     }
 
@@ -92,6 +98,7 @@ impl Request {
                 t.frequency,
                 [("before", t.before), ("hold", t.hold), ("after", t.after)],
             ),
+            Request::Behaviour(b) => b.check(),
             _ => Ok(()),
         }
     }
@@ -113,6 +120,7 @@ impl Request {
             Request::Scope(_) => "Scope",
             Request::Response(_) => "Frequency response",
             Request::Decay(_) => "Decay",
+            Request::Behaviour(_) => "Behaviour",
         }
     }
 }
@@ -240,7 +248,9 @@ pub fn measure(
 ) -> Result<Measured, Error> {
     request.check().map_err(Error::Refused)?;
     let mut measured = measure_only(plugin, name, request, rate, limits)?;
+    // A plugin that changes nothing at its defaults (a gain at 0 dB) still behaves, or not, when it is driven.
     if !matches!(request, Request::Null(null) if null.against == Against::Dry)
+        && !matches!(request, Request::Behaviour(_))
         && let Some(finding) = changes_nothing(plugin, rate)?
     {
         measured.findings.insert(0, finding);
@@ -267,6 +277,7 @@ fn measure_only(
         Request::Scope(settings) => scope::measure(plugin, name, request, settings, rate, limits),
         Request::Response(settings) => response::measure(plugin, name, request, settings, rate, limits),
         Request::Decay(settings) => decay::measure(plugin, name, request, settings, rate, limits),
+        Request::Behaviour(settings) => behaviour::measure(plugin, name, request, settings, rate, limits),
     }
 }
 

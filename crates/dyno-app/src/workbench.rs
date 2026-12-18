@@ -1842,6 +1842,7 @@ mod tests {
             discrete: false,
             boolean: false,
             automatable: true,
+            bypass: false,
             values: None,
         };
         let (gain, mode, untouched) = (
