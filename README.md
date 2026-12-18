@@ -50,6 +50,7 @@ cargo test --workspace
 | `latency` | The delay measured against the latency reported, across block sizes and rates, and how far it moves (a wander's swing) |
 | `null` | What is left after taking away the dry signal, or a second run |
 | `speed` | Time per block against the block's length |
+| `behaviour` | How it behaves as a host drives it, one judged number each: settings saved in a project heard from the first sample; nothing from before a stop heard after it, and settings changed while stopped applied at once; a switch that acts on its press, saved on, doing nothing until pressed; every parameter thrown end to end making no click; full-scale noise at every parameter's ends staying finite and unflattened; the same level over time at 44.1 and 192 kHz; the host's bypass untouched and as late as the latency reported; and block sizes changing nothing under automation. It reads the plugin's own parameters, so a new one is covered with nothing written; a spec says which switches act on their press (`presses`), which parameters to leave out of which check and why (`skip`), and whether it clips on purpose (`clips`) |
 
 Each measurement also says what it found in plain sentences, worst first: what is past its limit and by how
 much, what is close to one, and where the plugin differs most from its reference.

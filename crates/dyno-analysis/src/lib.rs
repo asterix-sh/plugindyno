@@ -2,6 +2,7 @@
 //! everything takes plain samples, so it is tested on signals whose answers are exact.
 
 mod aliasing;
+mod behaviour;
 mod curve;
 mod decay;
 mod envelope;
@@ -16,6 +17,10 @@ mod scope;
 mod step;
 
 pub use aliasing::{Alias, Aliasing, Spectrogram, alias_free, folded, sort_aliasing, spectrogram};
+pub use behaviour::{
+    QUIET_DB, difference_db, largest_difference_dbfs, largest_level_difference, largest_step, pinned_percent,
+    window_levels,
+};
 pub use curve::{CurveFit, fit_curve};
 pub use decay::{BANDS, DecayAnalysis, analyse_decay, band_name};
 pub use envelope::amplitude;

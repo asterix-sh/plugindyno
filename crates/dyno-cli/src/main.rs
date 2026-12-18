@@ -78,7 +78,8 @@ enum Command {
 
     /// Measure a plugin: dyno measure step vst3:DynoComp --ref au:Reference. Writes a report folder.
     Measure {
-        /// What to measure: step, curve, timing, response, harmonics, aliasing, scope, decay, latency, null or speed.
+        /// What to measure: step, curve, timing, response, harmonics, aliasing, scope, decay, latency, null, speed or
+        /// behaviour.
         kind: String,
 
         plugin: String,
